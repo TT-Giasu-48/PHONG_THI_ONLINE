@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phòng Thi Online Độc Lập — Vật lí (CV 7991) | THPT Phạm Văn Đồng</title>
+
+  <!-- MathJax v3 (Render công thức Toán/Vật lí $...$, $$...$$, \(...\), \[...\]) -->
+  <script>
+    window.MathJax = {
+      tex: {
+        inlineMath: [['$', '$'], ['\\(', '\\)']],
+        displayMath: [['$$', '$$'], ['\\[', '\\]']],
+        processEscapes: true,
+        processEnvironments: true
+      },
+      options: {
+        skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+      },
+      startup: {
+        typeset: false
+      }
+    };
+  </script>
+  <script defer id="MathJax-script" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" crossorigin="anonymous"></script>
+
+  <!-- Thư viện xử lý cục bộ: Mammoth (.docx), JSZip (.zip & OMML), SheetJS (.xlsx), Supabase v2 (Online Realtime) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
+
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- TOP HEADER -->
+  <header class="app-header" id="appHeader">
+    <div class="header-left">
+      <div class="brand-logo" onclick="PTO.App.navigate('home')" title="Về trang chủ">
+        <span class="brand-icon">⚛️</span>
+        <div class="brand-text">
+          <div class="brand-title">PHÒNG THI ONLINE ĐỘC LẬP</div>
+          <div class="brand-sub">Trường THPT Phạm Văn Đồng • Chuẩn CV 7991 (Môn Vật lí)</div>
+        </div>
+      </div>
+    </div>
+    <div class="header-right">
+      <span id="storageBadge" class="badge badge-neutral" title="Chế độ lưu trữ hiện tại">💾 Offline / Cục bộ</span>
+      <span id="aiBadge" class="badge badge-muted" title="Trạng thái Gemini API">✨ AI: Chưa có key</span>
+      <button class="btn btn-sm btn-outline" id="btnOpenSettings" title="Cấu hình Gemini API Key & Đồng bộ dữ liệu">
+        ⚙️ Cấu hình
+      </button>
+      <button class="btn btn-sm btn-ghost hidden" id="btnGoHome">🏠 Trang chủ</button>
+    </div>
+  </header>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- MAIN CONTENT -->
+  <main class="app-main">
+    <!-- ==================== VIEW 1: HOME ==================== -->
+    <section id="viewHome" class="view active">
+      <div class="hero-card">
+        <div class="hero-badge">Standalone • Không cần Google Drive • Chuẩn CV 7991</div>
+        <h1>Hệ thống Phòng Thi Trực Tuyến Môn Vật lí</h1>
+        <p class="hero-desc">
+          Ứng dụng chạy độc lập ngay trên trình duyệt, hỗ trợ đầy đủ 4 phần đề thi theo Công văn 7991
+          (Trắc nghiệm 4 lựa chọn, Đúng/Sai, Trả lời ngắn, Tự luận kèm ảnh bài làm), trích xuất ảnh .docx tự tối ưu dung lượng và hiển thị chuẩn công thức MathJax v3.
+        </p>
+
+        <div class="role-grid">
+          <div class="role-card role-teacher" onclick="PTO.App.navigate('teacher')">
+            <div class="role-icon">👨‍🏫</div>
+            <h2>Phân hệ Giáo viên</h2>
+            <p>Tạo mã phòng 6 ký tự, nạp đề từ <code>.docx</code> (nén ảnh Canvas, cảnh báo WMF/EMF, render MathJax v3) hoặc <code>.json</code>, xem trước đề ngay sau khi tải lên, theo dõi thí sinh, chấm điểm CV 7991 &amp; xuất Excel/ZIP.</p>
+            <span class="btn btn-primary btn-block">Vào Quản trị Phòng thi →</span>
+          </div>
+
+          <div class="role-card role-student" onclick="PTO.App.navigate('student')">
+            <div class="role-icon">👨‍🎓</div>
+            <h2>Phân hệ Học sinh</h2>
+            <p>Nhập Mã phòng 6 ký tự, Họ tên và Lớp để vào làm bài. Tự động lưu nháp mỗi 10 giây, hỗ trợ chụp/tải ảnh bài Tự luận, bảng điều hướng câu hỏi và giám sát toàn màn hình.</p>
+            <span class="btn btn-success btn-block">Vào Phòng Làm Bài →</span>
+          </div>
+        </div>
+
+        <div class="quick-info-bar">
+          <div><strong>📌 Phần I:</strong> 4 lựa chọn (auto ngang/dọc)</div>
+          <div><strong>📌 Phần II:</strong> Đúng/Sai (0.1 – 0.25 – 0.5 – 1.0đ)</div>
+          <div><strong>📌 Phần III:</strong> Trả lời ngắn (tự động chuẩn hóa số)</div>
+          <div><strong>📌 Phần IV:</strong> Tự luận (gõ bài + đính kèm ảnh)</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: TEACHER PORTAL ==================== -->
+    <section id="viewTeacher" class="view">
+      <div class="portal-toolbar">
+        <div class="tabs" id="teacherTabs">
+          <button class="tab-btn active" data-tab="setup">1. Tạo phòng &amp; Nạp đề</button>
+          <button class="tab-btn" data-tab="monitor">2. Theo dõi trực tiếp <span id="monitorCountBadge" class="pill">0</span></button>
+          <button class="tab-btn" data-tab="grading">3. Chấm điểm &amp; Báo cáo</button>
+        </div>
+        <div class="toolbar-actions">
+          <select id="teacherRoomSelect" class="input input-sm" title="Chọn phòng thi đã tạo">
+            <option value="">-- Chọn phòng thi --</option>
+          </select>
+          <button class="btn btn-sm btn-primary" id="btnNewRoom">+ Phòng mới</button>
+        </div>
+      </div>
+
+      <!-- TEACHER TAB 1: SETUP & EXAM IMPORT -->
+      <div id="teacherTabSetup" class="teacher-tab active">
+        <div class="grid-2-col">
+          <!-- LEFT: ROOM CONFIG -->
+          <div class="card">
+            <div class="card-header">
+              <h3>📋 Thông tin Phòng thi</h3>
+              <span id="roomStatusPill" class="badge badge-muted">Chưa lưu</span>
+            </div>
+            <div class="card-body">
+              <div class="form-group">
+                <label for="roomTitle">Tên kỳ thi / Bài kiểm tra <span class="text-xs text-muted">(tối đa 120 ký tự)</span></label>
+                <div class="input-group">
+                  <input type="text" id="roomTitle" class="input" maxlength="120" placeholder="VD: Kiểm tra cuối kì 1 - Vật lí 12" value="Kiểm tra cuối kì 1 - Vật lí 12" />
+                  <button class="btn btn-outline btn-sm" id="btnResetRoomTitle" type="button" title="Đặt lại tên mặc định">↺ Mặc định</button>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="roomCode">Mã phòng (6 ký tự)</label>
+                  <div class="input-group">
+                    <input type="text" id="roomCode" class="input code-input" maxlength="6" placeholder="VD: VL12A9" />
+                    <button class="btn btn-outline" id="btnGenCode" type="button" title="Tạo mã ngẫu nhiên">🎲 Tạo mã</button>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="roomDuration">Thời gian làm bài (phút)</label>
+                  <input type="number" id="roomDuration" class="input" min="5" max="240" value="45" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="scoreP1">Điểm / câu Phần I</label>
+                  <input type="number" id="scoreP1" class="input" step="0.05" min="0" value="0.25" />
+                </div>
+                <div class="form-group">
+                  <label for="scoreP2">Điểm tối đa / câu Phần II</label>
+                  <input type="number" id="scoreP2" class="input" step="0.1" min="0" value="1" />
+                </div>
+                <div class="form-group">
+                  <label for="scoreP3">Điểm / câu Phần III</label>
+                  <input type="number" id="scoreP3" class="input" step="0.05" min="0" value="0.5" />
+                </div>
+              </div>
+
+              <div class="checkbox-group">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="optShuffleQuestions" />
+                  <span>Đảo thứ tự câu hỏi (trong từng phần)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="optShuffleOptions" />
+                  <span>Đảo thứ tự đáp án A/B/C/D (Phần I)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="optShowScoreAfterSubmit" checked />
+                  <span>Cho học sinh xem điểm Phần I–III ngay sau khi nộp</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="optRequireFullscreen" checked />
+                  <span>Bật giám sát chuyển tab / thoát toàn màn hình (tối đa 3 lần)</span>
+                </label>
+              </div>
+
+              <div id="roomReadinessBanner" class="check-warnings hidden mt-12"></div>
+
+              <div class="action-bar mt-16">
+                <button class="btn btn-primary" id="btnSaveOpenRoom">🚀 Lưu &amp; Mở phòng thi</button>
+                <button class="btn btn-warning hidden" id="btnToggleRoomStatus">🔒 Đóng phòng</button>
+                <button class="btn btn-outline" id="btnExportRoomPackage" title="Xuất file JSON gói đề để gửi học sinh làm offline">📦 Xuất gói đề (.json)</button>
+                <button class="btn btn-danger-outline hidden" id="btnDeleteRoom" title="Xóa phòng thi này">🗑️</button>
+              </div>
+
+              <div id="roomShareBox" class="share-box hidden">
+                <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong>Mã phòng:</strong>
+                    <span id="shareRoomCodeText" class="big-code">------</span>
+                    <span id="shareRoomStatusBadge" class="badge badge-success">🟢 Đang mở</span>
+                  </div>
+                  <div class="share-actions">
+                    <button class="btn btn-sm btn-outline" id="btnCopyRoomCode">📋 Sao chép mã</button>
+                    <button class="btn btn-sm btn-primary" id="btnCopyStudentLink" title="Sao chép link thi học sinh (?mode=student&room=XXXXXX)">🔗 Sao chép link học sinh</button>
+                    <button class="btn btn-sm btn-warning" id="btnQuickToggleRoom" title="Đóng hoặc mở lại phòng thi nhanh">🔒 Đóng phòng nhanh</button>
+                    <button class="btn btn-sm btn-success" id="btnTestAsStudent">🧪 Mở thử HS</button>
+                  </div>
+                </div>
+                <div style="width:100%;margin-top:8px;">
+                  <input type="text" id="shareStudentUrlInput" class="input input-sm" readonly style="font-size:0.78rem;background:#ffffff;" title="Đường link gửi cho học sinh (?mode=student&room=XXXXXX)" />
+                  <div id="fileProtocolWarning" class="text-xs hidden" style="color:#b45309;margin-top:5px;">
+                    ⚠️ Đang mở qua <code>file://</code> trên máy cá nhân — hãy đưa thư mục lên <strong>GitHub Pages / HTTPS</strong> để gửi link cho học sinh làm bài từ xa.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT: EXAM IMPORT & QUICK CHECK -->
+          <div class="card">
+            <div class="card-header">
+              <h3>📄 Nạp đề thi (Chuẩn CV 7991)</h3>
+              <div class="header-actions">
+                <button class="btn btn-sm btn-outline" id="btnOpenDocxConverter" title="Tải script convert_docx.ps1 & hướng dẫn chuyển .wmf/.emf sang PNG">🔧 Chuyển .docx (.wmf → PNG)</button>
+                <button class="btn btn-sm btn-secondary" id="btnLoadSampleExam">⚡ Nạp đề mẫu Vật lí 12</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="import-methods">
+                <div class="dropzone" id="examDropzone">
+                  <input type="file" id="examFileInput" accept=".docx,.json" hidden />
+                  <div class="dropzone-icon">📂</div>
+                  <div class="dropzone-text">
+                    <strong>Chọn hoặc kéo thả file đề thi cục bộ</strong>
+                    <span>Hỗ trợ <code>.docx</code> (Word kèm hình/công thức) hoặc <code>.json</code></span>
+                  </div>
+                  <button class="btn btn-sm btn-outline" type="button" id="btnPickExamFile">Chọn file máy tính</button>
+                </div>
+
+                <details class="paste-accordion">
+                  <summary>📝 Hoặc dán trực tiếp nội dung đề thi (Văn bản chuẩn / JSON)</summary>
+                  <div class="paste-box">
+                    <textarea id="pasteExamText" class="textarea" rows="7" placeholder="Dán JSON đề thi hoặc văn bản theo định dạng:&#10;PHẦN I. TRẮC NGHIỆM&#10;Câu 1: Công thức tính chu kỳ con lắc đơn là?&#10;*A. $T = 2\pi\sqrt{\frac{l}{g}}$&#10;B. $T = 2\pi\sqrt{\frac{g}{l}}$&#10;...&#10;(Đánh dấu * trước đáp án đúng hoặc ghi Đáp án: A ở cuối câu)"></textarea>
+                    <div class="paste-actions">
+                      <button class="btn btn-sm btn-primary" id="btnParsePastedText">🔍 Phân tích nội dung đã dán</button>
+                      <button class="btn btn-sm btn-ghost" id="btnShowFormatGuide">❓ Xem quy ước định dạng .docx / text</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <!-- QUICK CHECK PANEL -->
+              <div class="check-panel">
+                <div class="check-panel-header">
+                  <strong>🔎 Kiểm tra nhanh đề thi trước khi mở phòng</strong>
+                  <div class="check-buttons">
+                    <button class="btn btn-sm btn-outline" id="btnQuickCheck">✅ Kiểm tra nhanh</button>
+                    <button class="btn btn-sm btn-outline" id="btnPreviewExam">👁️ Xem trước &amp; Sửa đáp án</button>
+                  </div>
+                </div>
+                <div id="examSummaryStats" class="stats-mini-grid">
+                  <div class="stat-mini"><span>Phần I</span><strong id="statP1">0</strong></div>
+                  <div class="stat-mini"><span>Phần II</span><strong id="statP2">0</strong></div>
+                  <div class="stat-mini"><span>Phần III</span><strong id="statP3">0</strong></div>
+                  <div class="stat-mini"><span>Phần IV</span><strong id="statP4">0</strong></div>
+                  <div class="stat-mini"><span>Hình ảnh</span><strong id="statImg">0</strong></div>
+                  <div class="stat-mini"><span>Tổng điểm</span><strong id="statTotalScore">0</strong></div>
+                </div>
+                <div id="examCheckWarnings" class="check-warnings hidden"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- INLINE EXAM PREVIEW PANEL (HIỂN THỊ NGAY SAU KHI TẢI ĐỀ LÊN) -->
+        <div id="inlinePreviewCard" class="card mt-16 hidden">
+          <div class="card-header">
+            <div>
+              <h3 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span>👁️ Xem trước &amp; Kiểm tra đề thi (Chuẩn CV 7991 • MathJax v3)</span>
+                <span id="inlineReadinessBadge" class="badge badge-muted hidden"></span>
+                <span id="inlineScoreScaleBadge" class="badge badge-warning hidden"></span>
+              </h3>
+              <p class="text-xs text-muted" id="inlinePreviewMeta">Chưa có đề thi</p>
+            </div>
+            <div class="header-actions">
+              <div class="preview-filter-group" id="inlinePreviewFilters">
+                <button type="button" class="btn btn-xs btn-primary" data-pfilter="all">Tất cả câu</button>
+                <button type="button" class="btn btn-xs btn-outline" data-pfilter="media">Chỉ câu có ảnh</button>
+                <button type="button" class="btn btn-xs btn-outline" data-pfilter="wmf">Chỉ câu lỗi .wmf/.emf</button>
+                <button type="button" class="btn btn-xs btn-outline" data-pfilter="noanswer">Thiếu đáp án</button>
+                <button type="button" class="btn btn-xs btn-outline" data-pfilter="warn">Tất cả cảnh báo</button>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnQuickAnswerImport" title="Dán nhanh đáp án Phần I, II, III bằng Text hoặc JSON">⚡ Nhập nhanh đáp án (JSON/Text)</button>
+              <button type="button" class="btn btn-sm btn-success" id="btnExportExamJsonLocal" title="Lưu đề thi đã tách chuẩn CV 7991 ra file JSON cục bộ">💾 Tải JSON đề thi</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btnOpenAnswerEditorFromInline">✏️ Sửa đáp án &amp; Điểm</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="btnToggleInlinePreview">Thu gọn</button>
+            </div>
+          </div>
+          <div class="card-body" id="inlinePreviewWrapper">
+            <div class="preview-metrics-bar">
+              <div class="p-metric"><span>Tổng số câu hỏi</span><strong id="pvTotalQ">0</strong><small id="pvBreakdownQ">0 TN • 0 Đ/S • 0 TLN • 0 TL</small></div>
+              <div class="p-metric p-metric-green"><span>Ảnh trích xuất thành công</span><strong id="pvExtractedImg">0</strong><small id="pvImgOptInfo">PNG/JPG/SVG nhúng Base64</small></div>
+              <div class="p-metric p-metric-amber" id="pvMissingMetricBox"><span>Cảnh báo (warnings / WMF-EMF)</span><strong id="pvMissingImg">0</strong><small id="pvMissingSub">Không phát hiện lỗi</small></div>
+              <div class="p-metric p-metric-blue"><span>Dung lượng lưu trữ (localStorage)</span><strong id="pvPayloadSize">0 KB</strong><small id="pvQuotaPercent">0% / 5 MB an toàn</small></div>
+            </div>
+
+            <div id="inlineMediaAlerts" class="hidden"></div>
+            <div id="inlineAnswerKeyBox" class="hidden"></div>
+            <div id="inlinePreviewContent" class="inline-preview-scroll"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TEACHER TAB 2: LIVE MONITOR -->
+      <div id="teacherTabMonitor" class="teacher-tab">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span>📡 Bảng theo dõi trực tiếp — Phòng <span id="monitorRoomCode">---</span></span>
+                <span id="monitorRoomStatusBadge" class="badge badge-muted hidden">Chưa mở</span>
+              </h3>
+              <p class="text-muted text-sm" id="monitorRoomSubtitle">Tự động cập nhật tiến độ &amp; cảnh báo gian lận của thí sinh</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-sm btn-primary hidden" id="btnMonitorCopyLink" title="Sao chép link học sinh trong lúc coi thi">🔗 Sao chép link HS</button>
+              <button class="btn btn-sm btn-danger hidden" id="btnMonitorToggleRoom" title="Đóng phòng thi và ngừng nhận thí sinh vào mới">🔒 Đóng phòng &amp; Thu bài</button>
+              <input type="file" id="importSubmissionInput" accept=".json" multiple hidden />
+              <button class="btn btn-sm btn-outline" id="btnImportSubmissions" title="Nhập bài làm .json khi học sinh thi offline ở máy khác">📥 Nhập bài nộp (.json)</button>
+              <button class="btn btn-sm btn-outline" id="btnRefreshMonitor">🔄 Làm mới</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="kpi-row">
+              <div class="kpi-card"><span>Tổng thí sinh</span><strong id="kpiTotal">0</strong></div>
+              <div class="kpi-card kpi-blue"><span>Đang làm bài</span><strong id="kpiActive">0</strong></div>
+              <div class="kpi-card kpi-green"><span>Đã nộp bài</span><strong id="kpiSubmitted">0</strong></div>
+              <div class="kpi-card kpi-red"><span>Có cảnh báo / Bị khóa</span><strong id="kpiWarned">0</strong></div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table" id="monitorTable">
+                <thead>
+                  <tr>
+                    <th>STT</th>
+                    <th>Họ và tên</th>
+                    <th>Lớp</th>
+                    <th>Trạng thái</th>
+                    <th>Tiến độ làm bài</th>
+                    <th>Cảnh báo</th>
+                    <th>Cập nhật gần nhất</th>
+                    <th>Điểm (I–III)</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="monitorTableBody">
+                  <tr><td colspan="9" class="empty-cell">Chưa có thí sinh nào tham gia phòng thi này.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TEACHER TAB 3: GRADING & REPORTS -->
+      <div id="teacherTabGrading" class="teacher-tab">
+        <div class="card mb-16">
+          <div class="card-header">
+            <h3>📊 Thống kê phổ điểm &amp; Xuất báo cáo</h3>
+            <div class="header-actions">
+              <button class="btn btn-sm btn-secondary" id="btnAiSummarizeStats">✨ Gemini phân tích phổ điểm</button>
+              <button class="btn btn-sm btn-success" id="btnExportXlsx">📗 Xuất Excel (.xlsx)</button>
+              <button class="btn btn-sm btn-outline" id="btnExportJsonBackup">💾 Lưu JSON</button>
+              <button class="btn btn-sm btn-outline" id="btnExportZipArchive">🗜️ Lưu gói ZIP (kèm ảnh)</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="grid-2-col-ratio">
+              <div>
+                <div class="kpi-row">
+                  <div class="kpi-card"><span>Bài đã nộp</span><strong id="statGradedCount">0</strong></div>
+                  <div class="kpi-card kpi-blue"><span>Điểm trung bình</span><strong id="statAvgScore">0.00</strong></div>
+                  <div class="kpi-card kpi-green"><span>Cao nhất / Thấp nhất</span><strong id="statMinMax">0 / 0</strong></div>
+                  <div class="kpi-card kpi-purple"><span>Trên TB (≥ 5.0)</span><strong id="statPassRate">0%</strong></div>
+                </div>
+                <div id="scoreChartContainer" class="score-chart-box">
+                  <div class="chart-title">Phổ điểm học sinh (Thang 10)</div>
+                  <div id="scoreChartBars" class="chart-bars"></div>
+                </div>
+              </div>
+              <div class="ai-summary-panel">
+                <div class="ai-panel-title">🤖 Nhận xét &amp; Tóm tắt phổ điểm (Gemini AI)</div>
+                <div id="aiSummaryOutput" class="ai-output">
+                  Nhấn <strong>"Gemini phân tích phổ điểm"</strong> sau khi có học sinh nộp bài (yêu cầu đã cấu hình Gemini API Key) để AI tổng hợp nhận xét điểm mạnh, lỗi sai phổ biến và đề xuất ôn tập.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>📝 Bảng điểm chi tiết &amp; Chấm Phần IV (Tự luận)</h3>
+            <div class="header-actions">
+              <button class="btn btn-sm btn-outline" id="btnRecalculateAll">🧮 Chấm lại Phần I–III</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>STT</th>
+                    <th>Họ và tên</th>
+                    <th>Lớp</th>
+                    <th>Phần I</th>
+                    <th>Phần II</th>
+                    <th>Phần III</th>
+                    <th>Phần IV (TL)</th>
+                    <th>Tổng điểm</th>
+                    <th>Vi phạm</th>
+                    <th>Chi tiết / Chấm TL</th>
+                  </tr>
+                </thead>
+                <tbody id="gradingTableBody">
+                  <tr><td colspan="10" class="empty-cell">Chưa có bài nộp nào.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: STUDENT PORTAL ==================== -->
+    <section id="viewStudent" class="view">
+      <!-- STEP A: STUDENT LOGIN / JOIN ROOM -->
+      <div id="studentJoinScreen" class="join-card card">
+        <div class="card-header">
+          <h3>🎓 Tham gia Phòng thi Online</h3>
+        </div>
+        <div class="card-body">
+          <div id="studentLockedBanner" class="check-warnings ok hidden" style="margin-bottom:14px;"></div>
+          <div class="form-group">
+            <label for="stuRoomCode">Mã phòng thi (6 ký tự)</label>
+            <input type="text" id="stuRoomCode" class="input code-input" maxlength="6" placeholder="Nhập mã phòng do giáo viên cung cấp..." />
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="stuFullName">Họ và tên học sinh</label>
+              <input type="text" id="stuFullName" class="input" placeholder="VD: Nguyễn Văn An" />
+            </div>
+            <div class="form-group">
+              <label for="stuClassName">Lớp</label>
+              <input type="text" id="stuClassName" class="input" placeholder="VD: 12A1" />
+            </div>
+          </div>
+
+          <div class="student-offline-import">
+            <input type="file" id="stuRoomPackageInput" accept=".json" hidden />
+            <span class="text-sm text-muted">Thi trên máy tách biệt chưa có mã phòng?</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnStuImportPackage">📦 Nạp gói đề (.json) từ Giáo viên</button>
+          </div>
+
+          <div class="exam-rules-box">
+            <strong>⚠️ Lưu ý trước khi vào thi:</strong>
+            <ul>
+              <li>Hệ thống tự động lưu bài làm nháp vào máy mỗi <strong>10 giây</strong>.</li>
+              <li>Không chuyển tab, không thu nhỏ cửa sổ hoặc thoát chế độ toàn màn hình. Vi phạm quá <strong>3 lần</strong> hệ thống sẽ tự động khóa và nộp bài.</li>
+              <li>Phần IV (Tự luận) cho phép gõ trực tiếp hoặc chụp/tải ảnh bài viết giấy.</li>
+            </ul>
+          </div>
+
+          <button class="btn btn-success btn-lg btn-block" id="btnStartExam">🚀 Bắt đầu làm bài</button>
+        </div>
+      </div>
+
+      <!-- STEP B: ACTIVE EXAM INTERFACE -->
+      <div id="studentExamScreen" class="exam-layout hidden">
+        <!-- STICKY EXAM TOPBAR -->
+        <div class="exam-topbar">
+          <div class="exam-topbar-info">
+            <div id="examDisplayTitle" class="exam-title-sm">Tên kỳ thi</div>
+            <div id="examStudentMeta" class="exam-meta-sm">Học sinh • Lớp • Mã phòng</div>
+          </div>
+          <div class="exam-topbar-status">
+            <span id="autosaveIndicator" class="save-badge">💾 Đã lưu nháp</span>
+            <span id="violationBadge" class="badge badge-neutral">🛡️ Cảnh báo: 0/3</span>
+            <div id="examTimer" class="timer-box">45:00</div>
+            <button class="btn btn-sm btn-outline mobile-only" id="btnToggleNavDrawer">☰ Câu hỏi</button>
+            <button class="btn btn-sm btn-danger" id="btnSubmitExam">Nộp bài</button>
+          </div>
+        </div>
+
+        <div class="exam-body-grid">
+          <!-- QUESTIONS COLUMN -->
+          <div class="exam-questions-col" id="studentQuestionsContainer">
+            <!-- Rendered dynamically -->
+          </div>
+
+          <!-- NAVIGATOR SIDEBAR -->
+          <aside class="exam-nav-col" id="studentNavDrawer">
+            <div class="nav-card">
+              <div class="nav-card-header">
+                <strong>🧭 Bảng điều hướng</strong>
+                <button class="btn btn-xs btn-ghost mobile-only" id="btnCloseNavDrawer">✕</button>
+              </div>
+              <div class="nav-progress-text" id="navProgressText">Đã làm: 0 / 0 câu</div>
+              <div class="progress-bar"><div class="progress-fill" id="navProgressFill" style="width:0%"></div></div>
+              <div id="questionNavGrid" class="nav-sections"></div>
+              <div class="nav-legend">
+                <span><i class="dot dot-done"></i> Đã làm</span>
+                <span><i class="dot dot-flag"></i> Xem lại</span>
+                <span><i class="dot dot-empty"></i> Chưa làm</span>
+              </div>
+              <button class="btn btn-primary btn-block mt-12" id="btnSubmitExamSide">📩 Nộp bài thi</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- STEP C: SUBMISSION RECEIPT -->
+      <div id="studentResultScreen" class="result-card card hidden">
+        <div class="card-body text-center">
+          <div class="result-icon">✅</div>
+          <h2 id="resultHeadline">Đã nộp bài thành công!</h2>
+          <p id="resultSubtext" class="text-muted"></p>
+
+          <div id="resultScoreSummary" class="result-score-box hidden">
+            <!-- Rendered if teacher enabled showing score -->
+          </div>
+
+          <div class="result-actions">
+            <button class="btn btn-primary" id="btnDownloadSubmissionJson">📥 Tải file bài nộp (.json) để gửi Giáo viên</button>
+            <button class="btn btn-outline" id="btnReturnAfterSubmit">🏠 Quay về trang chủ</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL: SETTINGS (GEMINI API KEY & STORAGE ADAPTER) ==================== -->
+  <div id="modalSettings" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modalSettings"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>⚙️ Cấu hình Gemini AI &amp; Đồng bộ Dữ liệu</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="modalSettings">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- SECTION 1: GEMINI API -->
+        <div class="settings-section">
+          <h4>✨ 1. Gemini API Key (Chấm gợi ý Tự luận &amp; Phân tích phổ điểm)</h4>
+          <p class="text-sm text-muted">
+            API Key chỉ được lưu cục bộ trong <code>localStorage</code> trên trình duyệt của bạn, không gửi qua máy chủ trung gian.
+            Hệ thống tự động chọn model mới nhất và tự fallback nếu model cũ lỗi/quá hạn.
+          </p>
+          <div class="form-group">
+            <label for="cfgGeminiKey">Gemini API Key</label>
+            <div class="input-group">
+              <input type="password" id="cfgGeminiKey" class="input" placeholder="AIzaSy..." autocomplete="off" />
+              <button class="btn btn-outline" type="button" id="btnToggleKeyVis">👁️</button>
+              <button class="btn btn-secondary" type="button" id="btnTestGemini">🔌 Kiểm tra &amp; Cập nhật Model</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="cfgGeminiModel">Model ưu tiên (để trống = Tự động mới nhất)</label>
+              <input type="text" id="cfgGeminiModel" class="input" placeholder="Tự động: gemini-2.5-flash → fallback" />
+            </div>
+            <div class="form-group">
+              <label>Trạng thái kết nối</label>
+              <div id="geminiTestStatus" class="status-pill-box">Chưa kiểm tra</div>
+            </div>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <!-- SECTION 2: STORAGE ADAPTER -->
+        <div class="settings-section">
+          <h4>🗄️ 2. Lớp lưu trữ &amp; Đồng bộ (Storage Adapter)</h4>
+          <p class="text-sm text-muted">
+            Mặc định chạy hoàn toàn offline trên trình duyệt (đồng bộ tức thì giữa các tab cùng máy qua BroadcastChannel + xuất/nhập JSON).
+            Khi cần thu bài trực tuyến qua Internet, chọn <strong>Supabase</strong> hoặc <strong>Firebase Firestore</strong>.
+          </p>
+          <div class="form-group">
+            <label for="cfgStorageMode">Chọn bộ lưu trữ</label>
+            <select id="cfgStorageMode" class="input">
+              <option value="local">💾 Cục bộ (Offline / localStorage + BroadcastChannel)</option>
+              <option value="supabase">⚡ Supabase (REST API Realtime / Polling qua Internet)</option>
+              <option value="firebase">🔥 Firebase Firestore (REST API qua Internet)</option>
+            </select>
+          </div>
+
+          <!-- SUPABASE CONFIG -->
+          <div id="cfgSupabaseBox" class="adapter-box hidden">
+            <div class="form-group">
+              <label for="cfgSbUrl">SUPABASE_URL</label>
+              <input type="text" id="cfgSbUrl" class="input" placeholder="https://xxxxxx.supabase.co" autocomplete="off" />
+            </div>
+            <div class="form-group">
+              <label for="cfgSbKey">SUPABASE_ANON_KEY <span class="text-xs text-muted">(CHỈ dùng anon public key — tuyệt đối KHÔNG dán service_role key)</span></label>
+              <div class="input-group">
+                <input type="password" id="cfgSbKey" class="input" placeholder="eyJhbGciOi..." autocomplete="off" />
+                <button class="btn btn-secondary btn-sm" type="button" id="btnTestSupabase">🔌 Kiểm tra Supabase</button>
+              </div>
+              <div id="supabaseTestStatus" class="text-xs text-muted" style="margin-top:6px;">Chưa kiểm tra kết nối Supabase</div>
+            </div>
+            <details class="sql-hint">
+              <summary>📋 Xem SQL tạo bảng + RLS + Realtime (file <code>supabase-schema.sql</code>)</summary>
+              <pre class="code-block">-- Chạy toàn bộ file supabase-schema.sql trong SQL Editor của Supabase:
+-- 1. public.rooms       (CHỈ lưu exam_public không có đáp án, kèm score_config &amp; wmf_overrides)
+-- 2. public.room_keys   (khóa đáp án riêng của GV, RLS chỉ cho authenticated)
+-- 3. public.submissions (upsert theo room_code + student_code, bật Realtime postgres_changes)</pre>
+            </details>
+          </div>
+
+          <!-- FIREBASE CONFIG -->
+          <div id="cfgFirebaseBox" class="adapter-box hidden">
+            <div class="form-row">
+              <div class="form-group">
+                <label for="cfgFbProjectId">Firebase Project ID</label>
+                <input type="text" id="cfgFbProjectId" class="input" placeholder="my-exam-project-123" />
+              </div>
+              <div class="form-group">
+                <label for="cfgFbApiKey">Firebase Web API Key</label>
+                <input type="password" id="cfgFbApiKey" class="input" placeholder="AIzaSy..." />
+              </div>
+            </div>
+            <p class="text-xs text-muted">
+              Sử dụng Firestore REST API (<code>rooms/{roomId}</code> chỉ lưu <code>examPublic</code> không có đáp án; <code>rooms/{roomId}/submissions</code> lưu nháp &amp; bài nộp; xem file mẫu <code>firestore.rules</code> đi kèm).
+            </p>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close-modal="modalSettings">Đóng</button>
+        <button class="btn btn-primary" id="btnSaveSettings">💾 Lưu cấu hình</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: EXAM PREVIEW & ANSWER KEY EDITOR ==================== -->
+  <div id="modalPreviewExam" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modalPreviewExam"></div>
+    <div class="modal-dialog modal-xl">
+      <div class="modal-header">
+        <h3>👁️ Xem trước đề thi (MathJax v3 + Hình ảnh) &amp; Kiểm tra đáp án</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="modalPreviewExam">✕</button>
+      </div>
+      <div class="modal-body" id="previewExamBody"></div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close-modal="modalPreviewExam">Đóng</button>
+        <button class="btn btn-primary" id="btnSavePreviewEdits">💾 Áp dụng thay đổi đáp án/điểm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: GRADE SINGLE SUBMISSION ==================== -->
+  <div id="modalGradeDetail" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modalGradeDetail"></div>
+    <div class="modal-dialog modal-xl">
+      <div class="modal-header">
+        <h3 id="gradeDetailTitle">Chi tiết bài làm</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="modalGradeDetail">✕</button>
+      </div>
+      <div class="modal-body" id="gradeDetailBody"></div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close-modal="modalGradeDetail">Đóng</button>
+        <button class="btn btn-primary" id="btnSaveManualGrade">💾 Lưu điểm Tự luận</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: FORMAT GUIDE ==================== -->
+  <div id="modalFormatGuide" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modalFormatGuide"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>📖 Quy ước định dạng đề thi .docx / Văn bản (Chuẩn CV 7991)</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="modalFormatGuide">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="text-sm">Hệ thống tự động nhận diện 4 phần khi gặp tiêu đề <code>PHẦN I</code>, <code>PHẦN II</code>, <code>PHẦN III</code>, <code>PHẦN IV</code> và các dòng bắt đầu bằng <code>Câu 1:</code> hoặc <code>Câu 1.</code></p>
+        <pre class="code-block">PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn
+Câu 1: Một vật dao động điều hòa với tần số góc $\omega$. Chu kỳ dao động là:
+*A. $T = \frac{2\pi}{\omega}$
+B. $T = 2\pi\omega$
+C. $T = \frac{\omega}{2\pi}$
+D. $T = \frac{1}{\omega}$
+
+PHẦN II. Câu trắc nghiệm đúng sai
+Câu 1: Xét một khối khí lí tưởng biến đổi đẳng nhiệt ở $T = 300\text{ K}$:
+a) Áp suất tỉ lệ nghịch với thể tích. [Đ]
+b) Nội năng của khối khí tăng lên. [S]
+c) Đường đẳng nhiệt trong hệ $(p, V)$ là đường hypebol. [Đ]
+d) Tích $pV$ không đổi trong suốt quá trình. [Đ]
+
+PHẦN III. Câu trắc nghiệm trả lời ngắn
+Câu 1: Tính động năng của vật khối lượng $2\text{ kg}$ chuyển động với vận tốc $3\text{ m/s}$ (đơn vị: J).
+Đáp án: 9
+
+PHẦN IV. Tự luận
+Câu 1 (2.0 điểm): Trình bày nguyên lí I của nhiệt động lực học và giải thích ý nghĩa dấu các đại lượng.
+Hướng dẫn chấm: $\Delta U = A + Q$ (1đ); quy ước dấu $A, Q$ (1đ).</pre>
+        <p class="text-sm text-muted">
+          <strong>Mẹo cho file .docx:</strong> Bạn có thể đánh dấu đáp án đúng bằng dấu <code>*</code> trước chữ cái (<code>*A.</code>), tô đậm/gạch chân đáp án trong Word, hoặc ghi dòng <code>Đáp án: A</code> (Phần I), <code>Đáp án: Đ-S-Đ-Đ</code> (Phần II), <code>Đáp án: 1,25</code> (Phần III). Nếu đề chưa ghi đáp án, bạn vẫn nạp bình thường và nhập nhanh đáp án trong mục <em>Xem trước &amp; Sửa đáp án</em>.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close-modal="modalFormatGuide">Đã hiểu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ANTI-CHEAT WARNING ==================== -->
+  <div id="modalViolation" class="modal hidden" role="alertdialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header modal-header-danger">
+        <h3>⚠️ Cảnh báo giám sát thi!</h3>
+      </div>
+      <div class="modal-body text-center">
+        <div class="violation-count-big" id="violationModalCount">1 / 3</div>
+        <p id="violationModalReason">Hệ thống phát hiện bạn vừa rời khỏi màn hình làm bài.</p>
+        <p class="text-sm text-muted">Nếu đạt <strong>3/3 lần</strong>, bài thi sẽ bị tự động khóa và nộp ngay lập tức.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-danger btn-block" id="btnAcknowledgeViolation">Quay lại toàn màn hình &amp; Tiếp tục làm bài</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: QUICK ANSWER IMPORT (PART I, II, III) ==================== -->
+  <div id="modalQuickAnswerImport" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modalQuickAnswerImport"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>⚡ Nhập nhanh đáp án Phần I, II, III (JSON / Text)</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="modalQuickAnswerImport">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="text-sm text-muted">
+          Dán nhanh đáp án theo dạng <strong>Text</strong> hoặc <strong>JSON</strong> rồi bấm Áp dụng. Hệ thống tự động gắn vào các câu Phần I, II, III hiện tại và cập nhật bảng kiểm tra ngay lập tức.
+        </p>
+        <div class="action-bar mb-16">
+          <button type="button" class="btn btn-xs btn-outline" id="btnFillQuickAnsTextTemplate">📝 Khóa hiện tại dạng Text</button>
+          <button type="button" class="btn btn-xs btn-outline" id="btnFillQuickAnsJsonTemplate">🧩 Khóa hiện tại dạng JSON</button>
+        </div>
+        <div id="quickAnswerAuditBox" class="check-warnings hidden" style="margin-bottom:10px;"></div>
+        <textarea id="quickAnswerInput" class="textarea" rows="11" placeholder="Ví dụ Text:&#10;PHẦN I: 1A 2B 3C 4D 5A 6A&#10;PHẦN II:&#10;Câu 1: Đ-S-Đ-Đ&#10;Câu 2: a-Đ, b-Đ, c-S, d-Đ&#10;PHẦN III:&#10;Câu 1: 60&#10;Câu 2: 20&#10;&#10;Hoặc JSON:&#10;{&quot;part1&quot;:[&quot;A&quot;,&quot;B&quot;],&quot;part2&quot;:[[&quot;Đ&quot;,&quot;S&quot;,&quot;Đ&quot;,&quot;Đ&quot;]],&quot;part3&quot;:[&quot;60&quot;,&quot;20&quot;]}"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close-modal="modalQuickAnswerImport">Đóng</button>
+        <button class="btn btn-primary" id="btnApplyQuickAnswers">✅ Áp dụng đáp án vào đề</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: FIX ERROR SLOTS (.WMF / .EMF OVERRIDES) ==================== -->
+  <div id="modalFixSlots" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="fixSlotsBackdrop"></div>
+    <div class="modal-dialog modal-xl fix-slots-dialog">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h3 id="fixSlotsModalTitle">🛠️ Sửa slot ảnh / công thức lỗi (.wmf/.emf)</h3>
+          <span id="fixSlotsProgressHeader" class="badge badge-warning">Đã sửa 0/0 slot</span>
+        </div>
+        <button class="btn btn-xs btn-ghost" id="btnCloseFixSlotsX" title="Đóng & đồng bộ">✕</button>
+      </div>
+      <div class="modal-body fix-slots-body" id="fixSlotsModalBody"></div>
+      <div class="modal-footer">
+        <div style="margin-right:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span id="fixSlotsProgressFooter" class="badge badge-neutral">Đã sửa 0/0 slot</span>
+          <span class="text-xs text-muted">Lưu riêng theo <code>examId</code> trong <code>localStorage</code> (không ghi đè đề gốc).</span>
+        </div>
+        <button class="btn btn-primary" id="btnFinishFixSlots">✅ Hoàn tất</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: DOCX BATCH CONVERTER (.WMF -> PNG/HTML) & OCR ==================== -->
+  <div id="modalDocxConverter" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modalDocxConverter"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>🔧 Hướng dẫn &amp; Script chuyển .docx (.wmf/.emf → PNG/HTML)</h3>
+        <button class="btn btn-xs btn-ghost" data-close-modal="modalDocxConverter">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <h4>⚡ Cách 1 (Nhanh nhất trên Windows): Chạy script <code>convert_docx.ps1</code> (Word COM / LibreOffice)</h4>
+          <p class="text-sm text-muted">
+            Script tự động gọi Microsoft Word (hoặc LibreOffice nếu máy không có Office) để rasterize toàn bộ công thức MathType <code>.wmf/.emf</code> sang ảnh <code>.PNG</code> rồi đóng gói lại file <code>*_png.docx</code> chuẩn web.
+          </p>
+          <div class="action-bar mb-16">
+            <button type="button" class="btn btn-sm btn-primary" id="btnDownloadConvertPs1">📥 Tải file convert_docx.ps1</button>
+            <button type="button" class="btn btn-sm btn-outline" id="btnCopyConvertCmd">📋 Sao chép lệnh PowerShell</button>
+          </div>
+          <pre class="code-block" id="convertCmdCode">powershell -ExecutionPolicy Bypass -File .\convert_docx.ps1 -InputPath "D:\DuongDan\DeThi.docx"</pre>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <h4>📘 Cách 2 (Thủ công 30 giây trong Microsoft Word hoặc LibreOffice)</h4>
+          <ul class="text-sm" style="margin:6px 0;padding-left:18px;line-height:1.65;">
+            <li><strong>Dùng Word (khuyên dùng nếu có MathType):</strong> Bấm <code>Ctrl + A</code> → tab <strong>MathType</strong> → <strong>Toggle TeX</strong> để chuyển toàn bộ công thức sang LaTeX <code>$...$</code> rồi lưu lại <code>.docx</code> và nạp thẳng vào Phòng thi Online.</li>
+            <li><strong>Dùng Word xuất ảnh PNG:</strong> Mở <code>.docx</code> → <em>File → Save As → Web Page, Filtered (*.htm)</em> → mở lại file <code>.htm</code> bằng Word → <em>Save As → Word Document (*.docx)</em>.</li>
+            <li><strong>Dùng LibreOffice:</strong> Chạy lệnh <code>soffice --headless --convert-to "html:XHTML Writer File:UTF8" DeThi.docx</code> để xuất toàn bộ ảnh sang PNG.</li>
+          </ul>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <h4>✨ Cách 3 (Nếu đã có Gemini API Key): OCR / Dịch công thức từ ảnh chụp câu hỏi</h4>
+          <p class="text-sm text-muted">
+            Chụp màn hình 1 câu hỏi bị lỗi (chỉ tải ảnh <code>.PNG</code> / <code>.JPG</code> / <code>.WebP</code> — hệ thống không gửi file <code>.wmf</code> thô) để Gemini trích xuất nhanh mã LaTeX <code>$...$</code>.
+          </p>
+          <div class="action-bar">
+            <input type="file" id="converterOcrFileInput" accept="image/png,image/jpeg,image/webp" hidden />
+            <button type="button" class="btn btn-sm btn-secondary" id="btnConverterRunOcr">📷 Chọn ảnh chụp câu hỏi (PNG/JPG) để OCR</button>
+          </div>
+          <div id="converterOcrResult" class="ocr-result-box hidden"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close-modal="modalDocxConverter">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: IMAGE LIGHTBOX ==================== -->
+  <div id="modalLightbox" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modalLightbox"></div>
+    <div class="modal-dialog modal-xl lightbox-dialog">
+      <button class="btn btn-sm btn-danger lightbox-close" data-close-modal="modalLightbox">✕ Đóng</button>
+      <img id="lightboxImg" src="" alt="Phóng to ảnh bài làm" />
+    </div>
+  </div>
+
+  <!-- APPLICATION SCRIPTS (Classic scripts for 100% file:// and http:// compatibility) -->
+  <script defer src="src/supabaseAdapter.js"></script>
+  <script defer src="src/storageAdapter.js"></script>
+  <script defer src="js/math-renderer.js"></script>
+  <script defer src="js/slot-overrides.js"></script>
+  <script defer src="src/cv7991Parser.js"></script>
+  <script defer src="js/docx-parser.js"></script>
+  <script defer src="js/grading.js"></script>
+  <script defer src="js/gemini-service.js"></script>
+  <script defer src="js/export-service.js"></script>
+  <script defer src="js/teacher.js"></script>
+  <script defer src="js/student.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
