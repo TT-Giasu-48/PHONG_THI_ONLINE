@@ -180,6 +180,12 @@
 
   function mapSubmissionRowToAppSub(row) {
     if (!row) return null;
+    const resolvedViolationLog = (row.data && row.data.violation_log !== undefined && row.data.violation_log !== null)
+      ? row.data.violation_log
+      : (row.violation_log !== undefined && row.violation_log !== null)
+        ? row.violation_log
+        : ((row.data && row.data.violationLog !== undefined && row.data.violationLog !== null) ? row.data.violationLog : []);
+
     if (row.data && typeof row.data === 'object') {
       return Object.assign({}, row.data, {
         id: row.student_code || row.data.id,
@@ -187,6 +193,8 @@
         roomCode: row.room_code || row.data.roomCode,
         status: row.status || row.data.status || 'in_progress',
         violations: row.violations != null ? Number(row.violations) : (row.data.violations || 0),
+        violationLog: resolvedViolationLog,
+        violation_log: resolvedViolationLog,
         updatedAt: row.updated_at ? new Date(row.updated_at).getTime() : (row.data.updatedAt || Date.now())
       });
     }
@@ -198,7 +206,8 @@
       className: row.class_name || '',
       status: row.status || 'in_progress',
       violations: Number(row.violations) || 0,
-      violationLog: row.violation_log || [],
+      violationLog: resolvedViolationLog,
+      violation_log: resolvedViolationLog,
       answers: row.answers || { part1: {}, part2: {}, part3: {}, part4: {} },
       manualScores: row.manual_scores || {},
       manualFeedback: row.manual_feedback || {},
@@ -214,6 +223,7 @@
       this.anonKey = String((cfg && cfg.supabaseAnonKey) || '').trim();
       this._client = null;
       this._unsupportedRoomColumns = new Set();
+      this._unsupportedSubmissionColumns = new Set();
       this._useLegacyCodeDataSchema = false;
     }
 
@@ -541,32 +551,65 @@
         throw new Error('Thiếu room_code hoặc student_code khi lưu bài lên Supabase.');
       }
 
+      const violationLog = Array.isArray(compressedSub.violationLog)
+        ? compressedSub.violationLog
+        : (Array.isArray(compressedSub.violation_log) ? compressedSub.violation_log : []);
+
       compressedSub.roomCode = roomCode;
       compressedSub.studentCode = studentCode;
       compressedSub.id = studentCode;
       compressedSub.status = statusOverride || compressedSub.status || 'in_progress';
+      compressedSub.violationLog = violationLog;
+      compressedSub.violation_log = violationLog;
       compressedSub.updatedAt = Date.now();
 
-      const row = {
+      const dataPayload = Object.assign({}, compressedSub, {
+        violation_log: violationLog
+      });
+
+      const canonicalRow = {
         room_code: roomCode,
         student_code: studentCode,
         student_name: compressedSub.studentName || '',
         class_name: compressedSub.className || '',
         status: compressedSub.status,
         violations: Number(compressedSub.violations) || 0,
-        violation_log: compressedSub.violationLog || [],
         answers: compressedSub.answers || { part1: {}, part2: {}, part3: {}, part4: {} },
-        data: compressedSub,
+        data: dataPayload,
         submitted_at: compressedSub.submittedAt ? new Date(compressedSub.submittedAt).toISOString() : null,
         updated_at: new Date().toISOString()
       };
+      // Đảm bảo tuyệt đối KHÔNG bao giờ có key violation_log ở cấp ngoài cùng payload
+      delete canonicalRow.violation_log;
 
-      const { error } = await client
-        .from('submissions')
-        .upsert(row, { onConflict: 'room_code,student_code' });
+      let lastError = null;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const payload = Object.assign({}, canonicalRow);
+        delete payload.violation_log;
+        this._unsupportedSubmissionColumns.forEach((col) => {
+          if (col !== 'room_code' && col !== 'student_code' && col !== 'data') {
+            delete payload[col];
+          }
+        });
 
-      if (error) {
-        throw new Error('Lỗi lưu bài lên Supabase: ' + error.message);
+        const { error } = await client
+          .from('submissions')
+          .upsert(payload, { onConflict: 'room_code,student_code' });
+
+        if (!error) {
+          lastError = null;
+          break;
+        }
+        lastError = error;
+        const missingCol = extractMissingColumnFromError(error);
+        if (!missingCol || missingCol === 'room_code' || missingCol === 'student_code' || missingCol === 'data') {
+          break;
+        }
+        this._unsupportedSubmissionColumns.add(missingCol);
+      }
+
+      if (lastError) {
+        throw new Error('Lỗi lưu bài lên Supabase: ' + lastError.message);
       }
       return compressedSub;
     }
