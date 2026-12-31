@@ -28,7 +28,22 @@
     return {
       roomId: roomId || '',
       examId: '',
+      pipelineMode: 'latex_normalized',
+      pipelineLabel: '',
       rawDocxMeta: null, // Chỉ tồn tại khi có phiên parse .docx hợp lệ (rawDocxMeta.fileName)
+      examDraft: null,
+      examPublic: null,
+      answerKey: { part1: [], part2: [], part3: [] },
+      roomKeys: null,
+      scoreConfig: { part1PerQ: 0.25, part2PerQ: 1.0, part3PerQ: 0.5 },
+      wmfOverrides: {},
+      mediaInventory: [],
+      brokenRenderImages: new Set(),
+      normalizationReport: null,
+      preservedOriginalImages: 0,
+      isReadyToOpenRoom: false,
+      lastPublishStatus: null,
+      syncedAt: 0,
       questions: [],
       parts: { part1: [], part2: [], part3: [], part4: [] },
       wmfStats: { totalWmfErrors: 0, resolvedSlotCount: 0, groupedCount: 0 },
@@ -82,13 +97,61 @@
     if (!keepPasteBox && $('pasteExamText')) $('pasteExamText').value = '';
     if ($('quickAnswerInput')) $('quickAnswerInput').value = '';
     if ($('inlineMediaAlerts')) { $('inlineMediaAlerts').innerHTML = ''; $('inlineMediaAlerts').classList.add('hidden'); }
+    if ($('autoNormalizeStatusBar')) { $('autoNormalizeStatusBar').innerHTML = ''; $('autoNormalizeStatusBar').classList.add('hidden'); }
     if ($('inlineAnswerKeyBox')) { $('inlineAnswerKeyBox').innerHTML = ''; $('inlineAnswerKeyBox').classList.add('hidden'); }
     if ($('inlinePreviewContent')) $('inlinePreviewContent').innerHTML = '';
     if ($('inlinePreviewCard')) $('inlinePreviewCard').classList.add('hidden');
     if ($('examCheckWarnings')) { $('examCheckWarnings').innerHTML = ''; $('examCheckWarnings').classList.add('hidden'); }
     if ($('roomReadinessBanner')) { $('roomReadinessBanner').innerHTML = ''; $('roomReadinessBanner').classList.add('hidden'); }
+    if ($('roomPublishStatusSummary')) { $('roomPublishStatusSummary').innerHTML = ''; $('roomPublishStatusSummary').classList.add('hidden'); }
     if ($('inlineReadinessBadge')) $('inlineReadinessBadge').classList.add('hidden');
     if ($('inlineScoreScaleBadge')) $('inlineScoreScaleBadge').classList.add('hidden');
+  }
+
+  /**
+   * Hiển thị tóm tắt trạng thái phòng sau khi "Lưu & Mở phòng thi" thành công:
+   * - Mã phòng, số câu Phần I–III (và IV nếu có), số ảnh gốc giữ nguyên, luồng phân tích & trạng thái đồng bộ Supabase/Offline
+   */
+  function renderPublishStatusSummary(room, checkRes) {
+    const box = $('roomPublishStatusSummary');
+    if (!box || !room) return;
+    const c = (checkRes && checkRes.counts) || {
+      p1: ((room.exam && room.exam.parts && room.exam.parts.part1) || []).length,
+      p2: ((room.exam && room.exam.parts && room.exam.parts.part2) || []).length,
+      p3: ((room.exam && room.exam.parts && room.exam.parts.part3) || []).length,
+      p4: ((room.exam && room.exam.parts && room.exam.parts.part4) || []).length,
+      total: 0
+    };
+    const total = c.total || (c.p1 + c.p2 + c.p3 + c.p4);
+    const preservedImgs = (checkRes && checkRes.preservedOriginalImages != null)
+      ? checkRes.preservedOriginalImages
+      : ((room.preservedImagesCount != null) ? room.preservedImagesCount : (checkRes ? checkRes.imgCount : 0));
+    const totalImgs = (checkRes && checkRes.imgCount != null) ? checkRes.imgCount : preservedImgs;
+    const sync = room._syncStatus || examSessionState.lastPublishStatus || null;
+    const isSupa = (sync && sync.provider === 'supabase') || PTO.Storage.getMode() === 'supabase';
+    const isFb = (sync && sync.provider === 'firebase') || PTO.Storage.getMode() === 'firebase';
+
+    let syncBadgeHtml = '<span class="badge badge-muted">💾 Offline (localStorage)</span>';
+    if (isSupa) {
+      const adapted = (sync && Array.isArray(sync.adaptedColumns) && sync.adaptedColumns.length > 0)
+        ? ` (tự tương thích cột: ${sync.adaptedColumns.join(', ')})`
+        : '';
+      syncBadgeHtml = `<span class="badge badge-success">☁️ Đã đồng bộ Supabase${PTO.Math.escapeHtml(adapted)}</span>`;
+    } else if (isFb) {
+      syncBadgeHtml = '<span class="badge badge-success">🔥 Đã đồng bộ Firebase</span>';
+    }
+
+    const pipeLabel = (checkRes && checkRes.pipelineLabel) || examSessionState.pipelineLabel || (room.exam && room.exam._pipelineLabel) || '';
+    const qPartsSummary = `${c.p1} TN + ${c.p2} Đ/S + ${c.p3} TLN${c.p4 > 0 ? ` + ${c.p4} TL` : ''} (${total} câu)`;
+
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span>📌 <strong>Phòng ${PTO.Math.escapeHtml(room.code)}</strong> • ${PTO.Math.escapeHtml(qPartsSummary)} • 🖼️ <strong>${preservedImgs}/${totalImgs}</strong> ảnh gốc giữ nguyên • ⏱️ ${Number(room.duration) || 45} phút</span>
+        ${syncBadgeHtml}
+      </div>
+      ${pipeLabel ? `<div style="margin-top:3px;color:#475569;">🔀 ${PTO.Math.escapeHtml(pipeLabel)}</div>` : ''}
+    `;
+    box.classList.remove('hidden');
   }
 
   function generateRoomCode() {
@@ -222,19 +285,10 @@
       }
     });
 
-    // Dán nội dung đề thi (tách biệt hoàn toàn, KHÔNG bao giờ ghi đè vào ô Tên kỳ thi)
-    $('btnParsePastedText').addEventListener('click', () => {
-      try {
-        const text = $('pasteExamText').value;
-        resetExamSessionState($('roomCode').value.trim().toUpperCase(), { keepPasteBox: true });
-        currentExam = PTO.Parser.parseTextOrJson(text);
-        if (PTO.SlotOverrides) PTO.SlotOverrides.ensureExamId(currentExam);
-        const check = updateQuickCheckUI(true);
-        PTO.App.toast(`Đã phân tích nội dung dán trực tiếp (${check.counts.total} câu)!`, 'success');
-      } catch (err) {
-        updateQuickCheckUI(true);
-        PTO.App.toast('Lỗi phân tích nội dung: ' + err.message, 'danger');
-      }
+    // Dán nội dung đề thi (tách biệt hoàn toàn, chạy qua cùng Auto-Normalize Pipeline 4 bước & KHÔNG bao giờ ghi đè vào ô Tên kỳ thi)
+    $('btnParsePastedText').addEventListener('click', async () => {
+      const text = $('pasteExamText').value;
+      await runAutoNormalizeAndSyncUI({ kind: 'text', text }, { keepPasteBox: true, preserveRoomTitle: true });
     });
 
     $('btnShowFormatGuide').addEventListener('click', () => PTO.App.openModal('modalFormatGuide'));
@@ -260,6 +314,16 @@
 
     // Khung Xem trước đề thi trực tiếp (Inline Preview)
     $('btnQuickAnswerImport').addEventListener('click', openQuickAnswerModal);
+    if ($('btnAutoFillLatexMap') && $('latexMapFileInput')) {
+      $('btnAutoFillLatexMap').addEventListener('click', () => $('latexMapFileInput').click());
+      $('latexMapFileInput').addEventListener('change', handleAutoFillLatexMapFile);
+    }
+    if ($('btnAiBatchFillLatex')) {
+      $('btnAiBatchFillLatex').addEventListener('click', runAiBatchFillMissingSlots);
+    }
+    if ($('btnApproveAllAiSlots')) {
+      $('btnApproveAllAiSlots').addEventListener('click', approveAllAiSlotsAction);
+    }
     $('btnFillQuickAnsTextTemplate').addEventListener('click', () => { fillQuickAnswerTextTemplate(); renderQuickAnswerAudit(); });
     $('btnFillQuickAnsJsonTemplate').addEventListener('click', () => { fillQuickAnswerJsonTemplate(); renderQuickAnswerAudit(); });
     $('btnApplyQuickAnswers').addEventListener('click', applyQuickAnswersFromModal);
@@ -467,6 +531,7 @@
   function loadRoomIntoUI(room) {
     resetExamSessionState(room.code);
     currentRoom = room;
+    examSessionState.lastPublishStatus = room._syncStatus || null;
     currentExam = room.exam ? PTO.Parser.normalizeExamObject(room.exam) : null;
     if (currentExam && currentExam._importReport && currentExam._importReport.sourceType === 'docx' && currentExam._importReport.fileName) {
       examSessionState.rawDocxMeta = currentExam._importReport;
@@ -511,7 +576,8 @@
     if ($('btnMonitorToggleRoom')) $('btnMonitorToggleRoom').classList.remove('hidden');
 
     syncRoomOpenStatusUI(isOpen);
-    updateQuickCheckUI(false);
+    const loadedCheck = updateQuickCheckUI(false);
+    renderPublishStatusSummary(currentRoom, loadedCheck);
     subscribeToRoom(room.code);
   }
 
@@ -607,94 +673,267 @@
     PTO.App.toast('Đã làm mới danh sách thí sinh.', 'info');
   }
 
-  async function handleExamFile(file) {
-    const ext = (file.name.split('.').pop() || '').toLowerCase();
-    // Reset sạch trạng thái đề/cảnh báo/wmf của phòng hoặc file cũ TRƯỚC khi parse file mới
-    resetExamSessionState($('roomCode').value.trim().toUpperCase());
+  /**
+   * Luồng Auto-Normalize & Auto-Update thống nhất khi nạp .docx / .json / dán văn bản:
+   * 1. Xóa sạch cache/state/ảnh/đáp án của đề cũ
+   * 2. Chạy Auto-Normalize Pipeline 4 bước (tách media -> phân luồng LaTeX -> phục hồi cấu trúc CV 7991 -> bảo toàn đồ thị)
+   * 3. Tự động ghi đè đồng bộ examDraft, examPublic, answerKey, roomKeys, scoreConfig, wmfOverrides
+   * 4. Tự render lại Kiểm tra nhanh + Xem trước MathJax v3 + cờ trạng thái mở phòng ngay trong cùng lượt nạp (không cần tải lại trang)
+   */
+  async function runAutoNormalizeAndSyncUI(input, opts) {
+    const options = opts || {};
+    const roomCode = $('roomCode').value.trim().toUpperCase();
+    resetExamSessionState(roomCode, { keepPasteBox: Boolean(options.keepPasteBox) });
+    if (currentRoom) {
+      examSessionState.lastPublishStatus = null;
+      if ($('roomPublishStatusSummary')) $('roomPublishStatusSummary').classList.add('hidden');
+    }
+
     try {
-      if (ext === 'docx') {
-        PTO.App.toast('Đang giải nén .docx (JSZip + mammoth), nén ảnh Canvas & render MathJax v3...', 'info');
-        currentExam = await PTO.Parser.parseDocxFile(file);
-        examSessionState.rawDocxMeta = (currentExam && currentExam._importReport) ? currentExam._importReport : { sourceType: 'docx', fileName: file.name };
+      if (input.kind === 'docx') {
+        PTO.App.toast('Đang chạy Auto-Normalize (giải nén .docx, phân luồng LaTeX, phục hồi cấu trúc CV 7991 & bảo toàn đồ thị)...', 'info');
+      }
+
+      const normRes = await PTO.Parser.autoNormalizeExamInput(input, {
+        roomCode,
+        scoreConfig: getScoringFromForm()
+      });
+
+      currentExam = normRes.exam;
+      examSessionState.normalizationReport = normRes.normalizationReport;
+      if (currentExam && currentExam._importReport && currentExam._importReport.sourceType === 'docx') {
+        examSessionState.rawDocxMeta = currentExam._importReport;
+      }
+
+      if (!options.preserveRoomTitle && currentExam.title && !isDisallowedExamTitleText(currentExam.title)) {
         const curTitle = $('roomTitle').value.trim();
-        if (currentExam.title && !isDisallowedExamTitleText(currentExam.title) && (!curTitle || curTitle === DEFAULT_ROOM_TITLE || curTitle.includes('Kiểm tra định kỳ'))) {
+        if (input.kind === 'json' || !curTitle || curTitle === DEFAULT_ROOM_TITLE || curTitle.includes('Kiểm tra định kỳ')) {
           $('roomTitle').value = sanitizeRoomTitle(currentExam.title);
         }
-        const check = updateQuickCheckUI(true);
-        if (check.counts.total === 0) {
-          PTO.App.toast(`Không tách được câu hỏi chuẩn CV 7991 từ "${file.name}". Kiểm tra tiêu đề PHẦN I/II/III/IV và nhãn Câu 1:.`, 'warning');
-        } else if (check.totalWmfErrors > 0) {
-          PTO.App.toast(`Đã nạp ${check.counts.total} câu — phát hiện ${check.totalWmfErrors} slot .WMF/.EMF cần thay thế!`, 'warning');
-        } else if (check.missingMediaQuestions.length > 0) {
-          PTO.App.toast(`Đã nạp ${check.counts.total} câu & ${check.imgCount} ảnh, nhưng có ${check.missingMediaQuestions.length} câu nghi thiếu ảnh!`, 'warning');
-        } else {
-          PTO.App.toast(`Đã nạp ${file.name}: ${check.counts.total} câu, ${check.imgCount} ảnh tối ưu (${PTO.Parser.formatBytes(check.payloadBytes)})!`, 'success');
-        }
-      } else if (ext === 'json') {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-        if (parsed.room && parsed.room.exam) {
-          currentExam = PTO.Parser.normalizeExamObject(parsed.room.exam);
-          if (parsed.room.title && !isDisallowedExamTitleText(parsed.room.title)) $('roomTitle').value = sanitizeRoomTitle(parsed.room.title);
-        } else {
-          currentExam = PTO.Parser.normalizeExamObject(parsed);
-          if (currentExam.title && !isDisallowedExamTitleText(currentExam.title)) $('roomTitle').value = sanitizeRoomTitle(currentExam.title);
-        }
+      }
 
-        // Khôi phục nguyên trạng answerKey & wmfOverrides nếu file JSON gói đề có đi kèm
-        let restoredOverrides = 0;
-        if (parsed.examId && !currentExam.examId) currentExam.examId = parsed.examId;
-        const savedOverrides = parsed.wmfOverrides || (parsed.room && (parsed.room.wmfOverrides || parsed.room.slotOverrides)) || null;
-        if (savedOverrides && typeof savedOverrides === 'object' && PTO.SlotOverrides) {
-          const targetId = PTO.SlotOverrides.ensureExamId(currentExam);
-          Object.keys(savedOverrides).forEach((sid) => {
-            if (savedOverrides[sid] && savedOverrides[sid].value) {
-              PTO.SlotOverrides.setSlotOverride(targetId, sid, savedOverrides[sid]);
-              restoredOverrides++;
-            }
-          });
-        }
-        const savedKey = parsed.answerKey || (parsed.room && parsed.room.answerKey) || null;
-        if (savedKey && PTO.Cv7991Parser && PTO.Cv7991Parser.applyQuickAnswersToExam) {
-          try { PTO.Cv7991Parser.applyQuickAnswersToExam(currentExam, JSON.stringify(savedKey)); } catch (_) {}
-        }
+      // Đồng bộ tức thì toàn bộ state + Kiểm tra nhanh + Xem trước MathJax v3
+      const check = updateQuickCheckUI(true);
+      const rep = normRes.normalizationReport;
 
-        // Tự động nén ảnh nặng (nếu có) bằng Canvas trước khi lưu localStorage
-        const optRes = await PTO.Parser.optimizeExamImages(currentExam);
-        if (optRes.count > 0) {
-          currentExam._importReport = Object.assign(currentExam._importReport || {}, {
-            sourceType: 'json',
-            fileName: file.name,
-            extractedImages: optRes.count,
-            originalImageBytes: optRes.originalBytes,
-            optimizedImageBytes: optRes.optimizedBytes,
-            unsupportedImages: []
-          });
-        }
-        updateQuickCheckUI(true);
+      if (check.counts.total === 0) {
+        PTO.App.toast(`Không tách được câu hỏi chuẩn CV 7991 từ "${rep.sourceName}". Kiểm tra lại tiêu đề PHẦN I/II/III/IV.`, 'warning');
+      } else if (check.realMediaErrorsCount > 0) {
+        PTO.App.toast(`Đã chuẩn hóa ${check.counts.total} câu — phát hiện ${check.realMediaErrorsCount} ảnh đồ thị thật bị thiếu / 0 byte / hỏng!`, 'warning');
+      } else if (check.totalWmfErrors > 0) {
+        PTO.App.toast(`Đã chuẩn hóa ${check.counts.total} câu (${check.pipelineLabel}) — còn ${check.totalWmfErrors} slot .wmf/.emf chưa có LaTeX!`, 'warning');
+      } else {
+        const extras = [];
+        if (rep.unprefixedQuestionsRecovered > 0) extras.push(`phục hồi ${rep.unprefixedQuestionsRecovered} câu thiếu tiền tố`);
+        if (rep.inlineAnswerTagsExtracted > 0) extras.push(`gom ${rep.inlineAnswerTagsExtracted} thẻ (ĐS:...)`);
+        if (rep.restoredOverrides > 0) extras.push(`khôi phục ${rep.restoredOverrides} wmfOverrides`);
         PTO.App.toast(
-          restoredOverrides > 0
-            ? `Đã nạp ${file.name} và khôi phục ${restoredOverrides} wmfOverrides + answerKey!`
-            : `Đã nạp đề từ ${file.name}!`,
+          `Auto-Normalize hoàn tất (${rep.sourceName}): ${check.counts.total} câu (${check.counts.p1} TN + ${check.counts.p2} Đ/S + ${check.counts.p3} TLN), ${check.preservedOriginalImages}/${check.imgCount} ảnh gốc${extras.length ? ' • ' + extras.join(', ') : ''}!`,
           'success'
         );
-      } else {
-        updateQuickCheckUI(false);
-        PTO.App.toast('Chỉ hỗ trợ file .docx hoặc .json.', 'warning');
       }
+      return normRes;
     } catch (err) {
       updateQuickCheckUI(true);
-      PTO.App.toast('Lỗi nạp file: ' + err.message, 'danger');
+      PTO.App.toast('Lỗi nạp & chuẩn hóa đề: ' + err.message, 'danger');
+      return null;
     }
   }
 
-  function updateQuickCheckUI(showMessages) {
-    const res = PTO.Parser.quickValidateExam(currentExam, getScoringFromForm(), examSessionState.rawDocxMeta);
+  async function handleExamFile(file) {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (ext === 'docx') {
+      await runAutoNormalizeAndSyncUI({ kind: 'docx', file });
+    } else if (ext === 'json') {
+      await runAutoNormalizeAndSyncUI({ kind: 'json', file });
+    } else {
+      resetExamSessionState($('roomCode').value.trim().toUpperCase());
+      updateQuickCheckUI(false);
+      PTO.App.toast('Chỉ hỗ trợ file .docx hoặc .json.', 'warning');
+    }
+  }
 
-    // Đồng bộ examSessionState theo đúng roomId / examId hiện tại
+  function persistCurrentExamDraftOverrides() {
+    if (!currentExam || !PTO.SlotOverrides) return;
+    const examId = PTO.SlotOverrides.ensureExamId(currentExam);
+    const ov = PTO.SlotOverrides.getOverrides(examId);
+    examSessionState.wmfOverrides = ov;
+    if (currentRoom) {
+      currentRoom.slotOverrides = ov;
+      currentRoom.wmfOverrides = ov;
+      currentRoom.exam = currentExam;
+      PTO.Storage.saveRoom(currentRoom).catch(() => {});
+    }
+  }
+
+  async function handleAutoFillLatexMapFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file || !currentExam) return;
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    try {
+      let source = null;
+      if (ext === 'json') {
+        source = JSON.parse(await file.text());
+      } else if (ext === 'docx') {
+        PTO.App.toast('Đang đọc file đối chiếu LaTeX (.docx) để khớp chéo theo câu/đáp án & ngữ cảnh...', 'info');
+        source = await PTO.Parser.parseDocxFile(file);
+      } else {
+        return PTO.App.toast('Chỉ hỗ trợ file .docx (bản chuẩn hóa LaTeX) hoặc .json (map công thức).', 'warning');
+      }
+
+      const res = PTO.Parser.applyLatexFormulaMap(currentExam, source, { sourceTag: 'matched_file', overwrite: false });
+      persistCurrentExamDraftOverrides();
+      const check = updateQuickCheckUI(true);
+      if ($('inlinePreviewContent')) PTO.Math.renderMath($('inlinePreviewContent'));
+      if (res.filledCount > 0) {
+        PTO.App.toast(
+          `Đã khớp chéo & tự điền LaTeX [matched_file] cho ${res.filledCount}/${res.totalSlots} slot .wmf/.emf! Còn lại: ${check.totalWmfErrors} slot chưa thay thế.`,
+          check.totalWmfErrors === 0 ? 'success' : 'info'
+        );
+      } else {
+        PTO.App.toast('Không tìm thấy slot .wmf/.emf nào khớp vị trí/ngữ cảnh để điền tự động.', 'warning');
+      }
+    } catch (err) {
+      PTO.App.toast('Lỗi nạp file đối chiếu LaTeX: ' + err.message, 'danger');
+    }
+  }
+
+  /**
+   * Điền LaTeX còn thiếu theo lô bằng Gemini AI CHỈ cho các slot [wmf-k] trống sau bước XML & khớp file.
+   * Gắn nhãn nguồn ai_assisted (reviewed = false) bắt buộc hiện viền/nhãn rà soát; TUYỆT ĐỐI không tự bịa đáp án Đ/S hay TLN.
+   */
+  async function runAiBatchFillMissingSlots() {
+    if (!currentExam || !PTO.SlotOverrides) return;
+    if (!PTO.Gemini || !PTO.Gemini.hasApiKey()) {
+      PTO.App.toast('Chưa cấu hình Gemini API Key! Mở ⚙️ Cấu hình để nhập API Key trước khi điền bằng AI.', 'warning');
+      if (PTO.App && PTO.App.openSettingsModal) PTO.App.openSettingsModal();
+      return;
+    }
+
+    const examId = PTO.SlotOverrides.ensureExamId(currentExam);
+    const allSlots = PTO.SlotOverrides.extractExamErrorSlots(currentExam);
+    const overrides = PTO.SlotOverrides.getOverrides(examId);
+    const missingSlots = allSlots.filter((s) => !(overrides[s.slotId] && overrides[s.slotId].value));
+    if (missingSlots.length === 0) {
+      return PTO.App.toast('Không còn slot .wmf/.emf trống nào cần AI điền!', 'info');
+    }
+
+    // Chuẩn bị ngữ cảnh thuần (không gửi đáp án, không gửi ảnh .wmf thô)
+    const getPlainContext = (slot) => {
+      const ctx = findQuestionContextById(slot.qid);
+      if (!ctx || !ctx.q) return '';
+      const strip = (h) => String(h || '')
+        .replace(/<span\b[^>]*\bdata-slot-id=["']([^"']+)["'][^>]*>[\s\S]*?(?:<\/span>|$)/gi, ' [$1] ')
+        .replace(/<img\b[^>]*>/gi, ' [HÌNH] ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const parts = [strip(ctx.q.text)];
+      if (ctx.partKey === 'part1' && Array.isArray(ctx.q.options)) {
+        ctx.q.options.forEach((o) => parts.push(`${o.key}. ${strip(o.text)}`));
+      } else if (ctx.partKey === 'part2' && Array.isArray(ctx.q.statements)) {
+        ctx.q.statements.forEach((st) => parts.push(`${st.key}) ${strip(st.text)}`));
+      }
+      return parts.join(' | ').slice(0, 650);
+    };
+
+    const slotContexts = missingSlots.map((s) => ({
+      slotId: s.slotId,
+      questionLabel: `${s.partLabel} - Câu ${s.questionNumber}`,
+      location: s.location,
+      contextText: getPlainContext(s)
+    }));
+
+    const btn = $('btnAiBatchFillLatex');
+    const prevLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = `⏳ AI đang điền 0/${slotContexts.length}...`; }
+
+    try {
+      const res = await PTO.Gemini.fillMissingLatexSlotsBatch(slotContexts, {
+        batchSize: 6,
+        maxRetries: 2,
+        timeoutMs: 22000,
+        onProgress: ({ batchIndex, totalBatches, doneSlots, totalSlots }) => {
+          if (btn) btn.textContent = `⏳ Lô ${batchIndex}/${totalBatches} (${doneSlots}/${totalSlots})...`;
+        }
+      });
+
+      if (res.filledCount > 0) {
+        PTO.SlotOverrides.applyOverridesMap(examId, res.filledMap, 'ai_assisted');
+        persistCurrentExamDraftOverrides();
+      }
+      const check = updateQuickCheckUI(true);
+      if ($('inlinePreviewContent')) PTO.Math.renderMath($('inlinePreviewContent'));
+
+      if (res.filledCount > 0) {
+        PTO.App.toast(
+          `AI (${res.modelUsed || 'Gemini'}) đã gợi ý LaTeX cho ${res.filledCount}/${slotContexts.length} slot [ai_assisted]! Vui lòng rà soát các công thức viền vàng rồi bấm "✅ Duyệt slot AI".`,
+          'warning'
+        );
+      } else {
+        PTO.App.toast('AI không đủ ngữ cảnh chắc chắn để điền tự động slot nào (không đoán bừa). Hãy dùng "Sửa slot lỗi" hoặc OCR ảnh chụp.', 'info');
+      }
+    } catch (err) {
+      PTO.App.toast('Lỗi AI điền LaTeX theo lô: ' + err.message, 'danger');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prevLabel || '🤖 Điền LaTeX còn thiếu bằng AI'; }
+    }
+  }
+
+  function approveAllAiSlotsAction() {
+    if (!currentExam || !PTO.SlotOverrides) return;
+    const examId = PTO.SlotOverrides.ensureExamId(currentExam);
+    const count = PTO.SlotOverrides.approveAllAiOverrides(examId);
+    if (count === 0) {
+      return PTO.App.toast('Không có slot AI nào đang chờ duyệt.', 'info');
+    }
+    persistCurrentExamDraftOverrides();
+    updateQuickCheckUI(true);
+    if ($('inlinePreviewContent')) PTO.Math.renderMath($('inlinePreviewContent'));
+    PTO.App.toast(`Đã duyệt xong ${count} slot LaTeX do AI gợi ý!`, 'success');
+  }
+
+  function approveSingleSlot(slotId) {
+    if (!currentExam || !PTO.SlotOverrides) return;
+    const examId = PTO.SlotOverrides.ensureExamId(currentExam);
+    PTO.SlotOverrides.approveSlotOverride(examId, slotId);
+    afterSlotOverrideChanged(slotId);
+    PTO.App.toast(`Đã duyệt slot AI [${slotId}]!`, 'success');
+  }
+
+  function updateQuickCheckUI(showMessages) {
+    const scoreConfig = getScoringFromForm();
+    const res = PTO.Parser.quickValidateExam(currentExam, scoreConfig, examSessionState.rawDocxMeta, examSessionState.brokenRenderImages);
+
+    // Đồng bộ đầy đủ examSessionState: examDraft, examPublic (không chứa đáp án), answerKey, roomKeys, scoreConfig, wmfOverrides, mediaInventory
+    const roomId = $('roomCode').value.trim().toUpperCase();
     const parts = (currentExam && currentExam.parts) || { part1: [], part2: [], part3: [], part4: [] };
-    examSessionState.roomId = $('roomCode').value.trim().toUpperCase();
+    const wmfOverrides = (res.examId && PTO.SlotOverrides) ? PTO.SlotOverrides.getOverrides(res.examId) : {};
+    const answerKey = (currentExam && PTO.Cv7991Parser && PTO.Cv7991Parser.extractAnswerKeySnapshot)
+      ? PTO.Cv7991Parser.extractAnswerKeySnapshot(currentExam)
+      : { part1: [], part2: [], part3: [] };
+    const examPublic = (currentExam && PTO.Storage && PTO.Storage.stripExamForPublic)
+      ? PTO.Storage.stripExamForPublic(currentExam)
+      : null;
+    const roomKeys = (currentExam && PTO.Storage && PTO.Storage.extractTeacherPrivateKey)
+      ? PTO.Storage.extractTeacherPrivateKey({ code: roomId, scoring: scoreConfig, exam: currentExam })
+      : null;
+
+    examSessionState.roomId = roomId;
     examSessionState.examId = res.examId || '';
+    examSessionState.pipelineMode = res.pipelineMode || 'latex_normalized';
+    examSessionState.pipelineLabel = res.pipelineLabel || '';
+    examSessionState.examDraft = currentExam;
+    examSessionState.examPublic = examPublic;
+    examSessionState.answerKey = answerKey;
+    examSessionState.roomKeys = roomKeys;
+    examSessionState.scoreConfig = scoreConfig;
+    examSessionState.wmfOverrides = wmfOverrides;
+    examSessionState.mediaInventory = res.mediaInventory || [];
+    examSessionState.preservedOriginalImages = res.preservedOriginalImages || 0;
+    examSessionState.isReadyToOpenRoom = Boolean(res.isReadyToOpenRoom);
+    examSessionState.syncedAt = Date.now();
     examSessionState.parts = parts;
     examSessionState.questions = [].concat(parts.part1 || [], parts.part2 || [], parts.part3 || [], parts.part4 || []);
     examSessionState.wmfStats = {
@@ -758,22 +997,59 @@
       }
     }
 
+    const realMediaErrs = res.realMediaErrorsCount || 0;
+    const unreviewedAi = res.unreviewedAiSlotsCount || 0;
+    const fStats = res.inlineFormulaStats || {};
+    const autoFilledNote = res.autoResolvedFormulaCount > 0
+      ? ` (đã tự điền LaTeX cho ${res.autoResolvedFormulaCount} slot)`
+      : '';
+    const formulaOkNote = fStats.totalFormulaCount > 0
+      ? ` • 📐 ${fStats.totalFormulaCount} công thức LaTeX/OMML sẵn sàng${autoFilledNote}`
+      : '';
+
+    if ($('btnAutoFillLatexMap')) {
+      $('btnAutoFillLatexMap').classList.toggle('hidden', !currentExam || res.totalWmfErrors === 0);
+    }
+    if ($('btnAiBatchFillLatex')) {
+      $('btnAiBatchFillLatex').classList.toggle('hidden', !currentExam || res.totalWmfErrors === 0);
+    }
+    if ($('btnApproveAllAiSlots')) {
+      $('btnApproveAllAiSlots').classList.toggle('hidden', !currentExam || unreviewedAi === 0);
+      if (unreviewedAi > 0) $('btnApproveAllAiSlots').textContent = `✅ Duyệt ${unreviewedAi} slot AI`;
+    }
+
     if (!currentExam || res.counts.total === 0) {
       readyBanner.classList.add('hidden');
       readyBadge.classList.add('hidden');
-    } else if (res.totalWmfErrors > 0) {
+    } else if (realMediaErrs > 0) {
+      // (a) Lỗi chặn mở phòng: thiếu / hỏng / 0 byte ảnh đồ thị thật
+      const reasons = [];
+      if (res.brokenRealImages && res.brokenRealImages.length > 0) {
+        reasons.push(`<strong>${res.brokenRealImages.length} ảnh đồ thị thật bị hỏng / 0 byte / không render được</strong>`);
+      }
+      if (res.missingRealFigureQuestions && res.missingRealFigureQuestions.length > 0) {
+        reasons.push(`<strong>${res.missingRealFigureQuestions.length} câu thiếu ảnh đồ thị thật</strong>`);
+      }
+      if (res.droppedMediaCount > 0) {
+        reasons.push(`<strong>${res.droppedMediaCount} ảnh đồ thị neo trong document.xml chưa gắn vào câu</strong>`);
+      }
       readyBanner.className = 'check-warnings warn mt-12';
-      readyBanner.innerHTML = `<strong>⛔ Chưa đủ dữ liệu mở phòng:</strong> Còn <strong>${res.totalWmfErrors} slot .wmf/.emf</strong> chưa thay thế${res.missingAnswerCount > 0 ? ` và <strong>${res.missingAnswerCount} câu</strong> thiếu đáp án` : ''}. (Vẫn có thể bấm Lưu &amp; Mở phòng để chạy thử).${scoreScaleNoteHtml}`;
+      readyBanner.innerHTML = `<strong>🚫 Lỗi chặn mở phòng (Ảnh đồ thị thật):</strong> ${reasons.join(' • ')}.${scoreScaleNoteHtml}`;
       readyBadge.className = 'badge badge-danger';
-      readyBadge.textContent = `⛔ Chưa đủ dữ liệu mở phòng (${res.totalWmfErrors} slot .wmf)`;
-    } else if (res.missingAnswerCount > 0) {
+      readyBadge.textContent = `🚫 Lỗi ảnh đồ thị thật (${realMediaErrs})`;
+    } else if (res.totalWmfErrors > 0 || unreviewedAi > 0 || res.missingAnswerCount > 0) {
+      // (b) Cảnh báo rà soát: còn slot .wmf chưa điền, slot AI chưa duyệt hoặc đáp án trống — vẫn cho lưu nháp / chạy thử
+      const reviewReasons = [];
+      if (res.totalWmfErrors > 0) reviewReasons.push(`còn <strong>${res.totalWmfErrors} slot .wmf/.emf</strong> chưa có LaTeX`);
+      if (unreviewedAi > 0) reviewReasons.push(`<strong>${unreviewedAi} slot AI (viền vàng)</strong> chưa duyệt`);
+      if (res.missingAnswerCount > 0) reviewReasons.push(`<strong>${res.missingAnswerCount} câu</strong> thiếu đáp án (Phần I–III)`);
       readyBanner.className = 'check-warnings warn mt-12';
-      readyBanner.innerHTML = `<strong>⚠️ Còn ${res.missingAnswerCount} câu thiếu đáp án (Phần I–III):</strong> Dùng nút <em>⚡ Nhập nhanh đáp án</em> để bổ sung trước khi mở phòng chính thức.${scoreScaleNoteHtml}`;
+      readyBanner.innerHTML = `<strong>⚠️ Cảnh báo rà soát (vẫn cho lưu nháp / chạy thử):</strong> ${reviewReasons.join(' • ')}. (Ảnh đồ thị thật: <strong>${res.preservedOriginalImages}/${res.imgCount} hợp lệ</strong>).${scoreScaleNoteHtml}`;
       readyBadge.className = 'badge badge-warning';
-      readyBadge.textContent = `⚠️ Thiếu đáp án (${res.missingAnswerCount} câu)`;
+      readyBadge.textContent = `⚠️ Cần rà soát (${res.totalWmfErrors ? `${res.totalWmfErrors} slot` : (unreviewedAi ? `${unreviewedAi} AI` : `${res.missingAnswerCount} đáp án`)})`;
     } else {
       readyBanner.className = 'check-warnings ok mt-12';
-      readyBanner.innerHTML = `<strong>✅ Đủ dữ liệu mở phòng:</strong> Đủ đáp án Phần I–III và không còn slot .wmf/.emf lỗi.${scoreScaleNoteHtml}`;
+      readyBanner.innerHTML = `<strong>✅ Đủ dữ liệu mở phòng:</strong> Đủ đáp án Phần I–III • 🖼️ <strong>${res.preservedOriginalImages}/${res.imgCount} ảnh đồ thị thật hợp lệ</strong>${formulaOkNote}.${scoreScaleNoteHtml}`;
       readyBadge.className = 'badge badge-success';
       readyBadge.textContent = '✅ Đủ dữ liệu mở phòng';
     }
@@ -801,55 +1077,129 @@
 
     const metaParts = [
       (currentExam.title || 'Đề thi').replace(/\s+/g, ' ').trim(),
+      checkRes.pipelineLabel || '',
       rep && rep.fileName ? `Nguồn: ${rep.fileName}` : '',
-      rep && rep.ommlConvertedCount ? `Đã chuyển ${rep.ommlConvertedCount} công thức Word OMML → LaTeX` : ''
+      rep && rep.ommlConvertedCount ? `Đã khôi phục ${rep.ommlConvertedCount} công thức Word OMML → LaTeX` : ''
     ].filter(Boolean);
     $('inlinePreviewMeta').textContent = metaParts.join(' • ');
     $('pvTotalQ').textContent = c.total;
     $('pvBreakdownQ').textContent = `${c.p1} TN • ${c.p2} Đ/S • ${c.p3} TLN • ${c.p4} TL`;
 
     $('pvExtractedImg').textContent = checkRes.imgCount;
-    if (rep && rep.originalImageBytes > 0) {
-      const savedPct = Math.max(0, Math.round((1 - rep.optimizedImageBytes / rep.originalImageBytes) * 100));
-      $('pvImgOptInfo').textContent = `Canvas tối ưu: ${PTO.Parser.formatBytes(rep.originalImageBytes)} → ${PTO.Parser.formatBytes(rep.optimizedImageBytes)} (-${savedPct}%)`;
+    if (checkRes.imgCount > 0) {
+      const pres = checkRes.preservedOriginalImages != null ? checkRes.preservedOriginalImages : checkRes.imgCount;
+      if (rep && rep.compressedImages > 0 && rep.originalImageBytes > 0) {
+        const savedPct = Math.max(0, Math.round((1 - rep.optimizedImageBytes / rep.originalImageBytes) * 100));
+        $('pvImgOptInfo').textContent = `Giữ nguyên ${pres}/${checkRes.imgCount} ảnh gốc • Nén ${rep.compressedImages} ảnh nặng (-${savedPct}%)`;
+      } else {
+        $('pvImgOptInfo').textContent = `Giữ nguyên ${pres}/${checkRes.imgCount} ảnh gốc sắc nét (PNG/JPEG/SVG)`;
+      }
     } else {
-      $('pvImgOptInfo').textContent = checkRes.imgCount > 0 ? 'Ảnh Base64 / Đồ thị SVG căn giữa responsive' : 'Không có ảnh nhúng';
+      $('pvImgOptInfo').textContent = 'Không có ảnh nhúng';
     }
 
-    const totalWarnings = checkRes.warnings.length;
-    $('pvMissingImg').textContent = totalWarnings;
+    const realErrCount = checkRes.realMediaErrorsCount || 0;
+    const unresolvedWmf = checkRes.totalWmfErrors || 0;
+    const blockingMediaCount = realErrCount + unresolvedWmf;
+    $('pvMissingImg').textContent = blockingMediaCount;
     const missBox = $('pvMissingMetricBox');
-    missBox.classList.toggle('p-metric-danger', checkRes.unsupportedImages.length > 0 || missingTotal > 0);
-    missBox.classList.toggle('p-metric-amber', checkRes.unsupportedImages.length === 0 && missingTotal === 0);
-    $('pvMissingSub').textContent = totalWarnings > 0
-      ? `${checkRes.unsupportedImages.length} WMF/EMF • ${checkRes.missingMediaQuestions.length} thiếu ảnh • ${totalWarnings} warnings`
-      : 'Không phát hiện lỗi';
+    // Chỉ tô đỏ/cam khi có ảnh đồ thị thật bị thiếu/hỏng (0 byte / không render được) hoặc còn slot .wmf chưa có LaTeX
+    missBox.classList.toggle('p-metric-danger', realErrCount > 0 || unresolvedWmf > 0);
+    missBox.classList.toggle('p-metric-amber', false);
+    missBox.classList.toggle('p-metric-green', blockingMediaCount === 0);
+    if (blockingMediaCount === 0) {
+      const fTotal = (checkRes.inlineFormulaStats && checkRes.inlineFormulaStats.totalFormulaCount) || 0;
+      $('pvMissingSub').textContent = fTotal > 0
+        ? `0 ảnh đồ thị lỗi • ${fTotal} công thức đã có LaTeX`
+        : '0 ảnh đồ thị lỗi / thiếu';
+    } else {
+      const subParts = [];
+      if (checkRes.brokenRealImages && checkRes.brokenRealImages.length) subParts.push(`${checkRes.brokenRealImages.length} ảnh hỏng/0B`);
+      if (checkRes.missingRealFigureQuestions && checkRes.missingRealFigureQuestions.length) subParts.push(`${checkRes.missingRealFigureQuestions.length} thiếu đồ thị`);
+      if (unresolvedWmf > 0) subParts.push(`${unresolvedWmf} slot .wmf chưa có LaTeX`);
+      $('pvMissingSub').textContent = subParts.join(' • ');
+    }
 
     $('pvPayloadSize').textContent = PTO.Parser.formatBytes(checkRes.payloadBytes);
     $('pvQuotaPercent').textContent = `${checkRes.quotaPercent}% / 5 MB giới hạn localStorage`;
 
-    // Hộp cảnh báo gom nhóm .wmf/.emf theo từng câu + danh sách warnings đã khử trùng lặp
+    // Thanh tóm tắt kết quả Auto-Normalize 4 bước (hiển thị minh bạch trạng thái chuẩn hóa & dữ liệu còn thiếu nếu có)
+    const normBar = $('autoNormalizeStatusBar');
+    if (normBar) {
+      const sr = checkRes.structureRecovery || {};
+      const fStats = checkRes.inlineFormulaStats || {};
+      const badges = [
+        `<strong>${PTO.Math.escapeHtml(checkRes.pipelineLabel || 'Auto-Normalize CV 7991')}</strong>`,
+        `CV 7991: ${c.p1} TN + ${c.p2} Đ/S + ${c.p3} TLN${c.p4 ? ` + ${c.p4} TL` : ''}`,
+        `Đồ thị thật: ${checkRes.preservedOriginalImages}/${checkRes.imgCount} gốc`
+      ];
+      if (fStats.ommlCount > 0 || fStats.symCount > 0) {
+        badges.push(`Khôi phục XML: ${fStats.ommlCount} OMML${fStats.symCount ? ` + ${fStats.symCount} ký hiệu` : ''}`);
+      }
+      if (sr.unprefixedQuestionsRecovered > 0) {
+        badges.push(`Phục hồi ${sr.unprefixedQuestionsRecovered} câu thiếu "Câu X."`);
+      }
+      if (sr.inlineAnswerTagsExtracted > 0) {
+        badges.push(`Gom ${sr.inlineAnswerTagsExtracted} thẻ (ĐS:...)`);
+      }
+      if (checkRes.missingAnswerCount > 0) {
+        badges.push(`⚠️ Thiếu đáp án: ${checkRes.missingAnswerCount} câu`);
+      }
+      if (unresolvedWmf > 0) {
+        badges.push(`⚠️ Thiếu công thức gốc: ${unresolvedWmf} slot .wmf/.emf`);
+      }
+      if (checkRes.unreviewedAiSlotsCount > 0) {
+        badges.push(`🤖 Cần rà soát: ${checkRes.unreviewedAiSlotsCount} slot AI`);
+      }
+      if (realErrCount > 0) {
+        badges.push(`🚨 Lỗi/Thiếu ảnh đồ thị: ${realErrCount}`);
+      }
+      const hasAnyMissing = realErrCount > 0 || unresolvedWmf > 0 || checkRes.missingAnswerCount > 0 || checkRes.unreviewedAiSlotsCount > 0;
+      normBar.className = `check-warnings ${hasAnyMissing ? 'warn' : 'ok'}`;
+      normBar.innerHTML = `🔄 <strong>Auto-Normalize &amp; Auto-Update:</strong> ${badges.join(' • ')}`;
+      normBar.classList.remove('hidden');
+    }
+
+    // Hộp cảnh báo đỏ/cam: CHỈ hiển thị cho ảnh đồ thị thật bị thiếu/hỏng (0 byte / không render được)
+    // hoặc slot .wmf/.emf THẬT SỰ chưa điền LaTeX (KHÔNG báo đỏ cho công thức đã có LaTeX!)
     const alertsEl = $('inlineMediaAlerts');
     let alertHtml = '';
-    if (checkRes.totalWmfErrors > 0) {
-      const grouped = checkRes.wmfGroupedByQuestion || [];
+    if (realErrCount > 0) {
+      const realItems = [];
+      (checkRes.brokenRealImages || []).forEach((b) => {
+        realItems.push(`${b.questionId} (${b.fileName}): ${b.isZeroByte ? 'ảnh 0 byte' : 'ảnh hỏng hoặc trình duyệt không render được'}.`);
+      });
+      (checkRes.missingRealFigureQuestions || []).forEach((m) => {
+        realItems.push(m.reason);
+      });
+      if (checkRes.droppedMediaCount > 0) {
+        realItems.push(`Thiếu ${checkRes.droppedMediaCount} ảnh đồ thị thật (PNG/JPG/SVG) từ word/document.xml.`);
+      }
       alertHtml += `
         <div class="media-alert-box media-alert-danger">
-          <strong>🚨 Phát hiện tổng ${checkRes.totalWmfErrors} ảnh/công thức lỗi .WMF / .EMF (MathType cũ)${grouped.length ? ` phân bố trên ${grouped.length} câu` : ''}:</strong>
-          <p style="margin:4px 0;">Trình duyệt không hiển thị được .wmf/.emf. Hãy chuyển MathType sang LaTeX (<code>Toggle TeX</code> trong Word) hoặc xuất hình sang <code>.PNG</code>. Bấm <strong>"Chỉ câu lỗi .wmf/.emf"</strong> để lọc nhanh các câu này:</p>
-          ${grouped.length ? `
-            <div class="wmf-group-chips">
-              ${grouped.map((g) => `<span class="wmf-chip">${PTO.Math.escapeHtml(g.label)}: <span>${g.count} ảnh lỗi</span></span>`).join('')}
-              ${checkRes.unattributedWmfCount > 0 ? `<span class="wmf-chip">Ngoài câu hỏi / word/media: ${checkRes.unattributedWmfCount} ảnh</span>` : ''}
-            </div>` : `
-            <ul><li>Phát hiện ${checkRes.totalWmfErrors} tệp .wmf/.emf trong gói .docx (nằm ngoài nội dung câu hỏi hoặc ở phần tiêu đề/đáp án).</li></ul>`}
+          <strong>🚨 Phát hiện ${realErrCount} lỗi ảnh đồ thị thật (PNG/JPG/SVG bị thiếu, 0 byte hoặc không render được):</strong>
+          <ul>
+            ${realItems.map((txt) => `<li>${PTO.Math.escapeHtml(txt)}</li>`).join('')}
+          </ul>
         </div>`;
     }
-    const otherWarnings = checkRes.nonWmfWarnings || [];
+    if (unresolvedWmf > 0) {
+      const grouped = checkRes.wmfGroupedByQuestion || [];
+      alertHtml += `
+        <div class="media-alert-box media-alert-warn">
+          <strong>⚠️ Còn ${unresolvedWmf} slot công thức .WMF / .EMF chưa có LaTeX${grouped.length ? ` trên ${grouped.length} câu` : ''}:</strong>
+          <p style="margin:4px 0;">Bấm <strong>"📐 Tự điền LaTeX (.docx/.json)"</strong> để tự khớp từ bản chuẩn hóa LaTeX, hoặc bấm <strong>"🛠️ Sửa slot lỗi"</strong> từng câu.</p>
+          ${grouped.length ? `
+            <div class="wmf-group-chips">
+              ${grouped.map((g) => `<span class="wmf-chip">${PTO.Math.escapeHtml(g.label)}: <span>${g.count} slot chưa có LaTeX</span></span>`).join('')}
+            </div>` : ''}
+        </div>`;
+    }
+    const otherWarnings = (checkRes.nonWmfWarnings || []).filter((w) => !/ảnh đồ thị thật|hình vẽ\/đồ thị thật|0 byte/i.test(w));
     if (otherWarnings.length > 0) {
       alertHtml += `
         <div class="media-alert-box media-alert-warn">
-          <strong>⚠️ Danh sách cảnh báo khác đã khử trùng lặp (${otherWarnings.length} câu/mục — thiếu lựa chọn / thiếu đáp án / thiếu ảnh):</strong>
+          <strong>ℹ️ Lưu ý cấu trúc / đáp án (${otherWarnings.length} mục):</strong>
           <ul>
             ${otherWarnings.map((w) => `<li>${PTO.Math.escapeHtml(w)}</li>`).join('')}
           </ul>
@@ -1031,9 +1381,16 @@
     const contentEl = $('inlinePreviewContent');
     contentEl.innerHTML = bodyHtml || '<p class="text-muted text-center" style="padding:18px;">Không có câu hỏi nào khớp bộ lọc đang chọn.</p>';
 
-    // Cho phép click phóng to ảnh trong khung xem trước
+    // Cho phép click phóng to ảnh + tự động bắt lỗi ảnh đồ thị thật không render được (onerror)
     contentEl.querySelectorAll('img').forEach((img) => {
       img.addEventListener('click', () => PTO.App.openLightbox(img.src));
+      img.addEventListener('error', () => {
+        const key = img.getAttribute('data-media-file') || img.getAttribute('alt') || 'broken_img';
+        if (!examSessionState.brokenRenderImages.has(key)) {
+          examSessionState.brokenRenderImages.add(key);
+          updateQuickCheckUI(false);
+        }
+      });
     });
 
     // Render toàn bộ công thức $...$ và $$...$$ bằng MathJax v3 ngay sau khi hiển thị
@@ -1148,31 +1505,67 @@
       return PTO.App.toast('Chưa có đề thi! Hãy nạp file .docx/.json hoặc bấm "Nạp đề mẫu Vật lí 12".', 'warning');
     }
 
-    // Tối ưu/nén ảnh bằng Canvas trước khi lưu localStorage để tránh vượt giới hạn 5MB
-    await PTO.Parser.optimizeExamImages(currentExam, { maxWidth: 1100, maxHeight: 1100, quality: 0.78 });
+    // Bảo toàn ảnh gốc PNG/JPEG/SVG sắc nét; chỉ nén nếu tổng dung lượng đề vượt 4.2MB hoặc ảnh đơn lẻ quá lớn (>450KB)
+    const rawSizeBeforeSave = PTO.Parser.estimateExamStorageBytes(currentExam);
+    if (rawSizeBeforeSave > 4.2 * 1024 * 1024) {
+      await PTO.Parser.optimizeExamImages(currentExam, {
+        preserveOriginal: false,
+        forceCompress: true,
+        maxWidth: 1400,
+        maxHeight: 1400,
+        quality: 0.85,
+        minBytesToCompress: 120 * 1024
+      });
+    } else {
+      await PTO.Parser.optimizeExamImages(currentExam, {
+        preserveOriginal: true,
+        maxWidth: 1800,
+        maxHeight: 1800,
+        quality: 0.9,
+        minBytesToCompress: 450 * 1024
+      });
+    }
 
     const check = updateQuickCheckUI(true);
     if (check.counts.total === 0) {
-      return PTO.App.toast('Đề thi chưa có câu hỏi nào.', 'danger');
+      return PTO.App.toast('🚫 Lỗi chặn mở phòng: Đề thi chưa có câu hỏi nào.', 'danger');
     }
 
-    // Hộp thoại xác nhận (không khóa cứng) nếu còn ảnh .wmf/.emf hoặc thiếu đáp án để giáo viên vẫn có thể test thử
-    const confirmNotes = [];
+    // Tách bạch 2 nhóm cảnh báo khi bấm "Lưu & Mở phòng thi":
+    // (a) Lỗi chặn mở phòng: ảnh đồ thị thật bị 0 byte / hỏng / không render được -> chặn phát đề hỏng
+    const blockingErrors = [];
+    if (check.brokenRealImages && check.brokenRealImages.length > 0) {
+      blockingErrors.push(`• Có ${check.brokenRealImages.length} ảnh đồ thị thật (PNG/JPG/SVG) bị 0 byte, hỏng hoặc không render được.`);
+    }
+    if (blockingErrors.length > 0) {
+      alert(`🚫 KHÔNG THỂ MỞ PHÒNG THI — PHÁT HIỆN LỖI CHẶN:\n\n${blockingErrors.join('\n')}\n\nVui lòng kiểm tra/thay lại ảnh đồ thị gốc trước khi mở phòng cho học sinh.`);
+      return;
+    }
+
+    // (b) Cảnh báo rà soát: vẫn cho phép lưu bản nháp / chạy thử nhưng cảnh báo rõ trước khi phát link học sinh
+    const reviewWarnings = [];
+    if (check.missingRealFigureQuestions && check.missingRealFigureQuestions.length > 0) {
+      reviewWarnings.push(`• Có ${check.missingRealFigureQuestions.length} câu nhắc tới hình vẽ/đồ thị thật nhưng chưa thấy ảnh nhúng.`);
+    }
     if (check.totalWmfErrors > 0) {
       const qCnt = (check.wmfGroupedByQuestion || []).length;
-      confirmNotes.push(`• Còn ${check.totalWmfErrors} ảnh/công thức .WMF/.EMF (MathType cũ)${qCnt ? ` trên ${qCnt} câu` : ''} chưa chuyển sang LaTeX/PNG.`);
+      reviewWarnings.push(`• Còn ${check.totalWmfErrors} slot công thức .WMF/.EMF${qCnt ? ` trên ${qCnt} câu` : ''} chưa điền LaTeX.`);
+    }
+    if (check.unreviewedAiSlotsCount > 0) {
+      reviewWarnings.push(`• Có ${check.unreviewedAiSlotsCount} slot LaTeX do AI gợi ý [ai_assisted] chưa được giáo viên rà soát/duyệt.`);
     }
     if (check.missingAnswerCount > 0) {
-      confirmNotes.push(`• Còn ${check.missingAnswerCount} câu (Phần I / II / III) chưa có đáp án chuẩn để chấm tự động.`);
+      reviewWarnings.push(`• Còn ${check.missingAnswerCount} câu (Phần I / II / III) chưa có đáp án chuẩn để chấm tự động.`);
     }
-    if (confirmNotes.length > 0) {
+    if (reviewWarnings.length > 0) {
       const ok = confirm(
-        `Đề thi hiện còn một số lưu ý trước khi mở phòng:\n\n${confirmNotes.join('\n')}\n\nBạn vẫn muốn Lưu & Mở phòng thi (chế độ chạy thử) chứ?\n• Chọn OK để tiếp tục mở phòng.\n• Chọn Cancel để quay lại chỉnh sửa / nhập nhanh đáp án.`
+        `⚠️ CẢNH BÁO RÀ SOÁT TRƯỚC KHI PHÁT LINK HỌC SINH:\n\n${reviewWarnings.join('\n')}\n\nBạn vẫn có thể lưu bản nháp / mở phòng chạy thử ngay bây giờ.\n• Chọn OK để tiếp tục Lưu & Mở phòng.\n• Chọn Cancel để quay lại rà soát công thức / bổ sung đáp án.`
       );
       if (!ok) return;
     }
 
     const examId = PTO.SlotOverrides ? PTO.SlotOverrides.ensureExamId(currentExam) : '';
+    const wmfOverrides = examSessionState.wmfOverrides || ((examId && PTO.SlotOverrides) ? PTO.SlotOverrides.getOverrides(examId) : {});
     const room = {
       code,
       title,
@@ -1181,27 +1574,37 @@
       status: 'open',
       createdAt: (currentRoom && currentRoom.code === code && currentRoom.createdAt) ? currentRoom.createdAt : Date.now(),
       updatedAt: Date.now(),
-      scoring: getScoringFromForm(),
+      scoring: examSessionState.scoreConfig || getScoringFromForm(),
       options: {
         shuffleQuestions: $('optShuffleQuestions').checked,
         shuffleOptions: $('optShuffleOptions').checked,
         showScoreAfterSubmit: $('optShowScoreAfterSubmit').checked,
         requireFullscreen: $('optRequireFullscreen').checked
       },
-      exam: currentExam,
-      answerKey: (PTO.Cv7991Parser && PTO.Cv7991Parser.extractAnswerKeySnapshot) ? PTO.Cv7991Parser.extractAnswerKeySnapshot(currentExam) : { part1: [], part2: [], part3: [] },
-      slotOverrides: (examId && PTO.SlotOverrides) ? PTO.SlotOverrides.getOverrides(examId) : {},
-      wmfOverrides: (examId && PTO.SlotOverrides) ? PTO.SlotOverrides.getOverrides(examId) : {}
+      pipelineMode: examSessionState.pipelineMode || 'latex_normalized',
+      preservedImagesCount: check.preservedOriginalImages || check.imgCount,
+      exam: examSessionState.examDraft || currentExam,
+      examPublic: examSessionState.examPublic || PTO.Storage.stripExamForPublic(currentExam),
+      answerKey: examSessionState.answerKey || ((PTO.Cv7991Parser && PTO.Cv7991Parser.extractAnswerKeySnapshot) ? PTO.Cv7991Parser.extractAnswerKeySnapshot(currentExam) : { part1: [], part2: [], part3: [] }),
+      slotOverrides: wmfOverrides,
+      wmfOverrides
     };
 
     try {
       const savedRoom = await PTO.Storage.createRoom(room);
+      const finalRoom = savedRoom || room;
+      examSessionState.lastPublishStatus = finalRoom._syncStatus || null;
       await refreshRoomSelector();
-      loadRoomIntoUI(savedRoom || room);
+      loadRoomIntoUI(finalRoom);
+      renderPublishStatusSummary(finalRoom, check);
+      const syncInfo = finalRoom._syncStatus;
+      const adaptedNote = (syncInfo && syncInfo.adaptedColumns && syncInfo.adaptedColumns.length)
+        ? ` (đã tự tương thích cột: ${syncInfo.adaptedColumns.join(', ')})`
+        : '';
       PTO.App.toast(
         PTO.Storage.isOnlineMode()
-          ? `Đã mở phòng Online [${code}] (examPublic không kèm đáp án; answerKey lưu riêng phía GV)!`
-          : `Đã mở phòng thi [${code}] thành công!`,
+          ? `Đã mở phòng Online [${code}] (${check.counts.p1} TN + ${check.counts.p2} Đ/S + ${check.counts.p3} TLN, ${check.preservedOriginalImages}/${check.imgCount} ảnh gốc) — đồng bộ Supabase thành công${adaptedNote}!`
+          : `Đã mở phòng thi [${code}] (${check.counts.total} câu, ${check.preservedOriginalImages}/${check.imgCount} ảnh gốc) thành công!`,
         'success'
       );
     } catch (err) {
@@ -1341,7 +1744,35 @@
     }
   }
 
-  function openFixSlotsModal(qid) {
+  let activeFixSlotId = '';
+
+  function focusSlotInModal(slotId) {
+    if (!slotId) return;
+    activeFixSlotId = slotId;
+    const body = $('fixSlotsModalBody');
+    if (!body) return;
+    body.querySelectorAll('.slot-nav-pill').forEach((p) => {
+      p.classList.toggle('is-active', p.dataset.slotPill === slotId);
+    });
+    body.querySelectorAll('.slot-editor-card').forEach((c) => {
+      c.classList.toggle('slot-focused', c.id === 'slotCard_' + slotId);
+    });
+    const card = $('slotCard_' + slotId);
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const inp = $('slotLatex_' + slotId);
+    if (inp) inp.focus();
+  }
+
+  function stepSlotInModal(delta) {
+    if (!currentExam || !activeFixQid || !PTO.SlotOverrides) return;
+    const qSlots = PTO.SlotOverrides.extractExamErrorSlots(currentExam).filter((s) => s.qid === activeFixQid);
+    if (qSlots.length === 0) return;
+    const curIdx = Math.max(0, qSlots.findIndex((s) => s.slotId === activeFixSlotId));
+    const nextIdx = (curIdx + delta + qSlots.length) % qSlots.length;
+    focusSlotInModal(qSlots[nextIdx].slotId);
+  }
+
+  function openFixSlotsModal(qid, focusSlotId) {
     if (!currentExam || !PTO.SlotOverrides) return;
     const ctx = findQuestionContextById(qid);
     if (!ctx) return;
@@ -1353,6 +1784,13 @@
     const qSlots = allSlots.filter((s) => s.qid === qid);
     const overrides = PTO.SlotOverrides.getOverrides(examId);
     const resolveHtml = (raw) => PTO.SlotOverrides.resolveExamHtml(examId, raw, overrides);
+
+    if (focusSlotId && qSlots.some((s) => s.slotId === focusSlotId)) {
+      activeFixSlotId = focusSlotId;
+    } else if (!qSlots.some((s) => s.slotId === activeFixSlotId)) {
+      const firstUnresolved = qSlots.find((s) => !(overrides[s.slotId] && overrides[s.slotId].value));
+      activeFixSlotId = (firstUnresolved || qSlots[0] || {}).slotId || '';
+    }
 
     const resolvedCount = qSlots.filter((s) => overrides[s.slotId] && overrides[s.slotId].value).length;
     $('fixSlotsModalTitle').textContent = `🛠️ Sửa slot lỗi — ${ctx.partLabel} • Câu ${ctx.num}`;
@@ -1367,27 +1805,53 @@
       liveQHtml += `<div class="tf-table">${ctx.q.statements.map((st) => `<div class="tf-row"><div class="tf-statement"><strong>${st.key})</strong> ${PTO.Math.sanitizeExamHtml(resolveHtml(st.text))}</div></div>`).join('')}</div>`;
     }
 
+    // Thanh chuyển nhanh qua lại giữa các slot [wmf-1..N] trong cùng câu
+    const slotNavHtml = qSlots.length > 1 ? `
+      <div class="slot-nav-bar">
+        <button type="button" class="btn btn-xs btn-outline" onclick="PTO.Teacher.stepSlotInModal(-1)">◀ Trước</button>
+        ${qSlots.map((s) => {
+          const ov = overrides[s.slotId];
+          const isRes = Boolean(ov && ov.value);
+          const isAiPend = isRes && ov.source === 'ai_assisted' && ov.reviewed !== true;
+          const cls = isAiPend ? 'is-ai-review' : (isRes ? 'is-resolved' : 'is-missing');
+          const act = s.slotId === activeFixSlotId ? 'is-active' : '';
+          return `<button type="button" class="slot-nav-pill ${cls} ${act}" data-slot-pill="${PTO.Math.escapeHtml(s.slotId)}" onclick="PTO.Teacher.focusSlotInModal('${PTO.Math.escapeHtml(s.slotId)}')">${PTO.Math.escapeHtml(s.slotId)}</button>`;
+        }).join('')}
+        <button type="button" class="btn btn-xs btn-outline" onclick="PTO.Teacher.stepSlotInModal(1)">Tiếp ▶</button>
+      </div>` : '';
+
     const slotsHtml = qSlots.map((slot) => {
       const ov = overrides[slot.slotId] || null;
       const isResolved = Boolean(ov && ov.value);
+      const isAiPending = isResolved && ov.source === 'ai_assisted' && ov.reviewed !== true;
+      const srcMeta = isResolved && PTO.SlotOverrides.getSourceBadgeMeta
+        ? PTO.SlotOverrides.getSourceBadgeMeta(ov.source, ov.reviewed)
+        : null;
       const latexVal = (ov && ov.type === 'latex') ? ov.value : '';
       const imgVal = (ov && ov.type === 'image') ? ov.value : '';
       const imgSizeLabel = imgVal ? PTO.Parser.formatBytes(Math.ceil(((imgVal.split(',')[1] || '').length * 3) / 4)) : '';
-      const sameHashCount = slot.mediaHash ? allSlots.filter((s) => s.mediaHash && s.mediaHash === slot.mediaHash).length : 0;
+      const similarIds = PTO.SlotOverrides.findSimilarSlotsInExam ? PTO.SlotOverrides.findSimilarSlotsInExam(currentExam, slot.slotId) : [];
+      const similarCount = similarIds.length;
+      const cardCls = [
+        'slot-editor-card',
+        isAiPending ? 'slot-ai-pending' : (isResolved ? 'slot-resolved' : ''),
+        slot.slotId === activeFixSlotId ? 'slot-focused' : ''
+      ].filter(Boolean).join(' ');
 
       return `
-        <div class="slot-editor-card ${isResolved ? 'slot-resolved' : ''}" id="slotCard_${slot.slotId}">
+        <div class="${cardCls}" id="slotCard_${slot.slotId}">
           <div class="preview-item-head">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <strong>Slot <code>${PTO.Math.escapeHtml(slot.slotId)}</code></strong>
               <span class="badge badge-neutral">${PTO.Math.escapeHtml(PTO.SlotOverrides.formatLocationLabel(slot.location))}</span>
-              <span class="text-xs text-muted">${PTO.Math.escapeHtml(slot.contentType)}</span>
-              ${sameHashCount > 1 ? `<span class="badge badge-primary">Lặp ${sameHashCount} lần trong đề</span>` : ''}
+              ${srcMeta ? `<span class="badge ${srcMeta.badgeClass}" title="${PTO.Math.escapeHtml(srcMeta.title)}">${PTO.Math.escapeHtml(srcMeta.label)}</span>` : ''}
+              ${similarCount > 1 ? `<span class="badge badge-primary">${similarCount} mẫu tương tự</span>` : ''}
             </div>
             <div class="header-actions">
+              ${isAiPending ? `<button type="button" class="btn btn-xs btn-success" onclick="PTO.Teacher.approveSingleSlot('${slot.slotId}')">✅ Duyệt</button>` : ''}
               ${isResolved
-                ? `<span class="badge badge-success">✅ Đã sửa (${ov.type === 'image' ? 'Ảnh PNG/JPG' : 'LaTeX'})</span>
-                   <button type="button" class="btn btn-xs btn-danger-outline" onclick="PTO.Teacher.resetSlotOverride('${slot.slotId}')">🗑️ Xóa / Hoàn tác</button>`
+                ? `<span class="badge ${isAiPending ? 'badge-warning' : 'badge-success'}">${isAiPending ? '⏳ Chờ rà soát' : `✅ Đã sửa (${ov.type === 'image' ? 'Ảnh' : 'LaTeX'})`}</span>
+                   <button type="button" class="btn btn-xs btn-danger-outline" onclick="PTO.Teacher.resetSlotOverride('${slot.slotId}')">🗑️ Hoàn tác</button>`
                 : '<span class="badge badge-danger">Chưa sửa</span>'}
             </div>
           </div>
@@ -1396,7 +1860,7 @@
             <div class="form-group" style="margin-bottom:0">
               <label class="text-xs">(a) Nhập công thức LaTeX (<code>$...$</code> hoặc <code>$$...$$</code>)</label>
               <div class="input-group">
-                <input type="text" class="input input-sm" id="slotLatex_${slot.slotId}" value="${PTO.Math.escapeHtml(latexVal)}" placeholder="VD: $T = 2\\pi\\sqrt{\\frac{l}{g}}$" oninput="PTO.Teacher.previewSlotLatex('${slot.slotId}', this.value)" />
+                <input type="text" class="input input-sm" id="slotLatex_${slot.slotId}" value="${PTO.Math.escapeHtml(latexVal)}" placeholder="VD: $T = 2\\pi\\sqrt{\\frac{l}{g}}$" oninput="PTO.Teacher.previewSlotLatex('${slot.slotId}', this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();PTO.Teacher.saveSlotLatex('${slot.slotId}');}" />
                 <button type="button" class="btn btn-xs btn-primary" onclick="PTO.Teacher.saveSlotLatex('${slot.slotId}')">💾 Lưu</button>
               </div>
               <div class="slot-live-math" id="slotLiveMath_${slot.slotId}">${latexVal ? PTO.Math.escapeHtml(PTO.SlotOverrides.normalizeLatexInput(latexVal)) : '<span class="text-xs text-muted">Xem trước MathJax sẽ hiện tại đây...</span>'}</div>
@@ -1424,7 +1888,7 @@
                   </div>
                 </div>` : ''}
               <div class="action-bar mt-12">
-                <button type="button" class="btn btn-xs btn-secondary" onclick="PTO.Teacher.applySlotToWholeExam('${slot.slotId}')" title="Áp dụng LaTeX hoặc ảnh của slot này cho các slot trùng lặp trên toàn đề">🔁 Áp dụng cho toàn bộ đề</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="PTO.Teacher.applySlotToWholeExam('${slot.slotId}')" title="Áp dụng LaTeX hoặc ảnh của slot này cho các slot cùng mẫu/tương tự trên toàn đề">🔁 Áp dụng cho mẫu tương tự${similarCount > 1 ? ` (${similarCount})` : ''}</button>
               </div>
             </div>
           </div>
@@ -1437,6 +1901,7 @@
         <div class="text-xs text-muted" style="margin-bottom:6px;"><strong>👁️ Xem trước câu hỏi trực tiếp (đã áp dụng thay thế):</strong></div>
         ${liveQHtml}
       </div>
+      ${slotNavHtml}
       <div id="fixSlotOcrBannerHost">${buildFixSlotOcrBannerInnerHtml(qid)}</div>
       ${slotsHtml || '<p class="text-muted">Câu hỏi này không có slot ảnh lỗi .wmf/.emf.</p>'}
     `;
@@ -1485,16 +1950,10 @@
     PTO.Math.renderMath(box);
   }
 
-  function afterSlotOverrideChanged() {
-    const examId = PTO.SlotOverrides.ensureExamId(currentExam);
-    const ov = PTO.SlotOverrides.getOverrides(examId);
-    if (currentRoom) {
-      currentRoom.slotOverrides = ov;
-      currentRoom.wmfOverrides = ov;
-      PTO.Storage.saveRoom(currentRoom).catch(() => {});
-    }
+  function afterSlotOverrideChanged(keepFocusSlotId) {
+    persistCurrentExamDraftOverrides();
     updateQuickCheckUI(true);
-    if (activeFixQid) openFixSlotsModal(activeFixQid);
+    if (activeFixQid) openFixSlotsModal(activeFixQid, keepFocusSlotId || activeFixSlotId);
   }
 
   function saveSlotLatex(slotId) {
@@ -1507,12 +1966,14 @@
     PTO.SlotOverrides.setSlotOverride(examId, slotId, {
       type: 'latex',
       value: PTO.SlotOverrides.normalizeLatexInput(val),
+      source: 'manual',
+      reviewed: true,
       location: meta.location || 'stem',
       contentType: meta.contentType || 'image/x-wmf',
       qid: meta.qid || activeFixQid
     });
-    afterSlotOverrideChanged();
-    PTO.App.toast(`Đã lưu LaTeX thay thế cho slot [${slotId}]!`, 'success');
+    afterSlotOverrideChanged(slotId);
+    PTO.App.toast(`Đã lưu LaTeX [manual] cho slot [${slotId}]!`, 'success');
   }
 
   async function saveImageFileToSlot(slotId, file) {
@@ -1584,21 +2045,19 @@
     }
 
     const allSlots = PTO.SlotOverrides.extractExamErrorSlots(currentExam);
-    const currentMeta = allSlots.find((s) => s.slotId === slotId);
 
-    // Tìm các slot có cùng mediaHash (công thức .wmf lặp lại giống hệt nhau) -> LUÔN hỏi xác nhận ngắn trước khi ghi đè
-    let targetIds = [];
-    if (currentMeta && currentMeta.mediaHash) {
-      targetIds = allSlots.filter((s) => s.mediaHash === currentMeta.mediaHash).map((s) => s.slotId);
-    }
+    // Tìm các slot cùng mẫu/tương tự (trùng mediaHash nhị phân HOẶC cùng ngữ cảnh liền kề) -> LUÔN hỏi xác nhận ngắn trước khi ghi đè
+    const targetIds = PTO.SlotOverrides.findSimilarSlotsInExam
+      ? PTO.SlotOverrides.findSimilarSlotsInExam(currentExam, slotId)
+      : [slotId];
 
     if (targetIds.length > 1) {
-      if (!confirm(`Phát hiện ${targetIds.length} slot có cùng công thức với [${slotId}] trên toàn đề (${targetIds.slice(0, 6).join(', ')}${targetIds.length > 6 ? '...' : ''}).\nBạn có chắc chắn muốn ghi đè cả ${targetIds.length} slot này không?`)) {
+      if (!confirm(`Phát hiện ${targetIds.length} slot có mẫu tương tự với [${slotId}] trên toàn đề (${targetIds.slice(0, 8).join(', ')}${targetIds.length > 8 ? '...' : ''}).\nBạn có chắc chắn muốn áp dụng cho cả ${targetIds.length} slot này không?`)) {
         return;
       }
-      PTO.SlotOverrides.setMultipleOverrides(examId, targetIds, entry);
-      afterSlotOverrideChanged();
-      PTO.App.toast(`Đã áp dụng cho ${targetIds.length} slot giống hệt nhau trên toàn đề!`, 'success');
+      PTO.SlotOverrides.setMultipleOverrides(examId, targetIds, Object.assign({ source: 'manual', reviewed: true }, entry));
+      afterSlotOverrideChanged(slotId);
+      PTO.App.toast(`Đã áp dụng cho ${targetIds.length} slot mẫu tương tự trên toàn đề!`, 'success');
       return;
     }
 
@@ -1833,8 +2292,113 @@
   }
 
   /* ------------------------------------------------------------------------
-     MODAL XEM TRƯỚC ĐỀ & SỬA ĐÁP ÁN NHANH
+     MODAL XEM TRƯỚC ĐỀ & SỬA ĐÁP ÁN NHANH (NỔI BẬT MỤC THIẾU + NHẬP NHANH Đ/S)
      ------------------------------------------------------------------------ */
+  function applyQuickTfToPreviewCard(qid, rawStr) {
+    const tokens = (PTO.Cv7991Parser && PTO.Cv7991Parser.extractTrueFalseTokens)
+      ? PTO.Cv7991Parser.extractTrueFalseTokens(rawStr)
+      : [];
+    if (tokens.length < 4) {
+      PTO.App.toast('Nhập đủ 4 ký tự Đ/S cho 4 ý a-b-c-d (VD: SĐSS, ĐSĐĐ hoặc Ð-S-Đ-Đ).', 'warning');
+      return false;
+    }
+    const body = $('previewExamBody');
+    if (!body) return false;
+    const keys = ['a', 'b', 'c', 'd'];
+    keys.forEach((k, idx) => {
+      const sel = body.querySelector(`[data-edit-p2="${qid}"][data-edit-st="${k}"]`);
+      if (sel) sel.value = tokens[idx] ? 'true' : 'false';
+    });
+    // Cập nhật ngay vào currentExam & tính lại trạng thái "Đủ dữ liệu mở phòng"
+    const q = currentExam && currentExam.parts && currentExam.parts.part2.find((x) => x.id === qid);
+    if (q) {
+      keys.forEach((k, idx) => {
+        const st = (q.statements || []).find((s) => s.key === k);
+        if (st) st.answer = Boolean(tokens[idx]);
+      });
+    }
+    const card = $('pvCard_' + qid);
+    if (card) {
+      card.classList.remove('missing-answer-card');
+      const mb = card.querySelector('.pv-missing-badge');
+      if (mb) mb.remove();
+    }
+    updateQuickCheckUI(false);
+    refreshPreviewMissingBanner();
+    PTO.App.toast(`Đã điền nhanh chuỗi Đ/S (${tokens.map((b) => (b ? 'Đ' : 'S')).join('')}) cho ${qid}!`, 'success');
+    return true;
+  }
+
+  function togglePreviewMissingOnly(onlyMissing) {
+    const body = $('previewExamBody');
+    if (!body) return;
+    body.querySelectorAll('[data-pv-card]').forEach((card) => {
+      const isMissing = card.classList.contains('missing-answer-card');
+      card.classList.toggle('hidden', Boolean(onlyMissing) && !isMissing);
+    });
+  }
+
+  function jumpToPreviewCard(qid) {
+    const card = $('pvCard_' + qid);
+    if (card) {
+      card.classList.remove('hidden');
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const firstInp = card.querySelector('input, select');
+      if (firstInp) firstInp.focus();
+    }
+  }
+
+  function refreshPreviewMissingBanner() {
+    const banner = $('previewMissingAnsBanner');
+    const body = $('previewExamBody');
+    if (!banner || !body || !currentExam) return;
+    const p = currentExam.parts;
+    const missingItems = [];
+
+    p.part1.forEach((q, idx) => {
+      const sel = body.querySelector(`[data-edit-p1="${q.id}"]`);
+      const val = sel ? sel.value : q.answer;
+      const card = $('pvCard_' + q.id);
+      if (card) card.classList.toggle('missing-answer-card', !val);
+      if (!val) missingItems.push({ qid: q.id, label: `Phần I - Câu ${idx + 1}` });
+    });
+    p.part2.forEach((q, idx) => {
+      const sels = Array.from(body.querySelectorAll(`[data-edit-p2="${q.id}"]`));
+      const missingCount = sels.length
+        ? sels.filter((s) => s.value !== 'true' && s.value !== 'false').length
+        : (q.statements || []).filter((st) => st.answer !== true && st.answer !== false).length;
+      const card = $('pvCard_' + q.id);
+      if (card) card.classList.toggle('missing-answer-card', missingCount > 0);
+      if (missingCount > 0) missingItems.push({ qid: q.id, label: `Phần II - Câu ${idx + 1} (${missingCount}/4 ý)` });
+    });
+    p.part3.forEach((q, idx) => {
+      const inp = body.querySelector(`[data-edit-p3="${q.id}"]`);
+      const val = inp ? inp.value.trim() : String(q.answer || '').trim();
+      const card = $('pvCard_' + q.id);
+      if (card) card.classList.toggle('missing-answer-card', !val);
+      if (!val) missingItems.push({ qid: q.id, label: `Phần III - Câu ${idx + 1}` });
+    });
+
+    if (missingItems.length === 0) {
+      banner.className = 'check-warnings ok';
+      banner.style.marginBottom = '12px';
+      banner.innerHTML = '<strong>✅ Đã đủ 100% đáp án Phần I–III!</strong> Bấm <em>💾 Lưu thay đổi</em> để cập nhật trạng thái mở phòng.';
+    } else {
+      banner.className = 'missing-ans-banner';
+      banner.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>⚠️ Còn ${missingItems.length} mục thiếu đáp án cần hoàn thiện:</strong>
+          <label class="text-xs" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" onchange="PTO.Teacher.togglePreviewMissingOnly(this.checked)" />
+            Chỉ hiện ${missingItems.length} mục thiếu đáp án
+          </label>
+        </div>
+        <div class="missing-ans-chips">
+          ${missingItems.map((m) => `<button type="button" class="btn btn-xs btn-warning" onclick="PTO.Teacher.jumpToPreviewCard('${m.qid}')">🎯 ${PTO.Math.escapeHtml(m.label)}</button>`).join('')}
+        </div>`;
+    }
+  }
+
   function openPreviewModal() {
     if (!currentExam) return PTO.App.toast('Chưa có đề thi để xem trước.', 'warning');
     const body = $('previewExamBody');
@@ -1842,7 +2406,7 @@
     const examId = PTO.SlotOverrides ? PTO.SlotOverrides.ensureExamId(currentExam) : '';
     const overridesMap = (examId && PTO.SlotOverrides) ? PTO.SlotOverrides.getOverrides(examId) : {};
     const resolveHtml = (raw) => (PTO.SlotOverrides ? PTO.SlotOverrides.resolveExamHtml(examId, raw, overridesMap) : (raw || ''));
-    let html = '';
+    let html = '<div id="previewMissingAnsBanner"></div>';
 
     // PHẦN I
     if (p.part1.length) {
@@ -1850,12 +2414,13 @@
       p.part1.forEach((q, idx) => {
         const resolvedOpts = q.options.map((o) => ({ key: o.key, text: resolveHtml(o.text) }));
         const gridCls = PTO.Math.getPart1GridClass(resolvedOpts);
+        const isMissing = !q.answer;
         html += `
-          <div class="preview-item">
+          <div class="preview-item ${isMissing ? 'missing-answer-card' : ''}" id="pvCard_${q.id}" data-pv-card="1">
             <div class="preview-item-head">
-              <strong>Câu ${idx + 1} (${q.id})</strong>
+              <div><strong>Câu ${idx + 1} (${q.id})</strong> ${isMissing ? '<span class="badge badge-warning pv-missing-badge">⚠️ Thiếu đáp án</span>' : ''}</div>
               <label class="text-sm">Đáp án đúng:
-                <select class="input input-sm" style="width:auto;display:inline-block" data-edit-p1="${q.id}">
+                <select class="input input-sm" style="width:auto;display:inline-block" data-edit-p1="${q.id}" onchange="PTO.Teacher.refreshPreviewMissingBanner()">
                   <option value="">-- Chọn --</option>
                   ${q.options.map((o) => `<option value="${o.key}" ${q.answer === o.key ? 'selected' : ''}>${o.key}</option>`).join('')}
                 </select>
@@ -1877,15 +2442,23 @@
     if (p.part2.length) {
       html += `<div class="part-banner">PHẦN II. Trắc nghiệm Đúng / Sai (${p.part2.length} câu)</div>`;
       p.part2.forEach((q, idx) => {
+        const missingCnt = (q.statements || []).filter((st) => st.answer !== true && st.answer !== false).length;
+        const curTfStr = (q.statements || []).map((st) => (st.answer === true ? 'Đ' : (st.answer === false ? 'S' : ''))).join('');
         html += `
-          <div class="preview-item">
-            <div class="preview-item-head"><strong>Câu ${idx + 1} (${q.id})</strong></div>
+          <div class="preview-item ${missingCnt > 0 ? 'missing-answer-card' : ''}" id="pvCard_${q.id}" data-pv-card="1">
+            <div class="preview-item-head">
+              <div><strong>Câu ${idx + 1} (${q.id})</strong> ${missingCnt > 0 ? `<span class="badge badge-warning pv-missing-badge">⚠️ Thiếu ${missingCnt}/4 ý Đ/S</span>` : ''}</div>
+              <div class="tf-quick-bar">
+                <input type="text" class="input input-sm" style="width:125px;text-transform:uppercase;" id="quickTf_${q.id}" value="${PTO.Math.escapeHtml(curTfStr.length === 4 ? curTfStr : '')}" placeholder="VD: SĐSS" title="Nhập nhanh 4 chữ Đ/S (VD: SĐSS) rồi nhấn Enter hoặc nút Áp dụng" onkeydown="if(event.key==='Enter'){event.preventDefault();PTO.Teacher.applyQuickTfToPreviewCard('${q.id}', this.value);}" />
+                <button type="button" class="btn btn-xs btn-primary" onclick="PTO.Teacher.applyQuickTfToPreviewCard('${q.id}', document.getElementById('quickTf_${q.id}').value)">⚡ Áp dụng Đ/S</button>
+              </div>
+            </div>
             <div class="q-stem">${PTO.Math.sanitizeExamHtml(resolveHtml(q.text))}</div>
             <div class="tf-table">
               ${q.statements.map((st) => `
                 <div class="tf-row">
                   <div class="tf-statement"><strong>${st.key})</strong> ${PTO.Math.sanitizeExamHtml(resolveHtml(st.text))}</div>
-                  <select class="input input-sm" style="width:110px" data-edit-p2="${q.id}" data-edit-st="${st.key}">
+                  <select class="input input-sm" style="width:110px" data-edit-p2="${q.id}" data-edit-st="${st.key}" onchange="PTO.Teacher.refreshPreviewMissingBanner()">
                     <option value="">Chưa đặt</option>
                     <option value="true" ${st.answer === true ? 'selected' : ''}>Đúng (Đ)</option>
                     <option value="false" ${st.answer === false ? 'selected' : ''}>Sai (S)</option>
@@ -1900,12 +2473,13 @@
     if (p.part3.length) {
       html += `<div class="part-banner">PHẦN III. Trả lời ngắn (${p.part3.length} câu)</div>`;
       p.part3.forEach((q, idx) => {
+        const isMissing = !String(q.answer || '').trim();
         html += `
-          <div class="preview-item">
+          <div class="preview-item ${isMissing ? 'missing-answer-card' : ''}" id="pvCard_${q.id}" data-pv-card="1">
             <div class="preview-item-head">
-              <strong>Câu ${idx + 1} (${q.id})</strong>
+              <div><strong>Câu ${idx + 1} (${q.id})</strong> ${isMissing ? '<span class="badge badge-warning pv-missing-badge">⚠️ Thiếu đáp số</span>' : ''}</div>
               <label class="text-sm">Đáp án chuẩn (dùng | nếu nhiều đáp án):
-                <input type="text" class="input input-sm" style="width:180px;display:inline-block" value="${PTO.Math.escapeHtml(q.answer)}" data-edit-p3="${q.id}" />
+                <input type="text" class="input input-sm" style="width:180px;display:inline-block" value="${PTO.Math.escapeHtml(q.answer)}" data-edit-p3="${q.id}" oninput="PTO.Teacher.refreshPreviewMissingBanner()" />
               </label>
             </div>
             <div class="q-stem">${PTO.Math.sanitizeExamHtml(resolveHtml(q.text))}</div>
@@ -1918,7 +2492,7 @@
       html += `<div class="part-banner">PHẦN IV. Tự luận (${p.part4.length} câu)</div>`;
       p.part4.forEach((q, idx) => {
         html += `
-          <div class="preview-item">
+          <div class="preview-item" id="pvCard_${q.id}" data-pv-card="1">
             <div class="preview-item-head">
               <strong>Câu ${idx + 1} (${q.id})</strong>
               <label class="text-sm">Điểm tối đa:
@@ -1935,6 +2509,7 @@
     }
 
     body.innerHTML = html || '<p class="text-muted">Đề thi chưa có câu hỏi nào.</p>';
+    refreshPreviewMissingBanner();
     PTO.Math.renderMath(body);
     PTO.App.openModal('modalPreviewExam');
   }
@@ -2313,6 +2888,15 @@
     toggleRoomStatus,
     syncRoomOpenStatusUI,
     openFixSlotsModal,
+    focusSlotInModal,
+    stepSlotInModal,
+    approveSingleSlot,
+    approveAllAiSlotsAction,
+    runAiBatchFillMissingSlots,
+    applyQuickTfToPreviewCard,
+    togglePreviewMissingOnly,
+    jumpToPreviewCard,
+    refreshPreviewMissingBanner,
     finishAndCloseFixSlotsModal,
     openSettingsFromFixSlots,
     refreshFixSlotOcrBanner,

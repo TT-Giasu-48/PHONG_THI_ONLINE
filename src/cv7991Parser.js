@@ -122,6 +122,71 @@
     );
   }
 
+  function isSectionInstructionLine(plain) {
+    const t = String(plain || '').replace(/\s+/g, ' ').trim();
+    if (!t) return true;
+    return (
+      /^(?:Thí\s*sinh|Học\s*sinh)\s*(?:trả\s*lời|làm\s*bài|chọn)/i.test(t) ||
+      /^Mỗi\s*câu\s*(?:hỏi\s*)?(?:thí\s*sinh|học\s*sinh)?/i.test(t) ||
+      /^Trong\s*mỗi\s*ý\s*a\)/i.test(t) ||
+      /^(?:Ghi\s*chú|Lưu\s*ý|Hướng\s*dẫn)\s*[:\-]/i.test(t) ||
+      /^(?:Thời\s*gian\s*làm\s*bài|Mã\s*đề|Họ\s*(?:và\s*)?tên|Sở\s*GD|Trường\s*THPT|Đề\s*thi\s*gồm)/i.test(t)
+    );
+  }
+
+  /**
+   * Bóc tách thẻ đáp án nội tuyến kiểu (ĐS: 60), [ĐS: 1,25], (Đáp số: -0,5), (ĐA: C), (ĐS: Đ-S-Đ-Đ)
+   * ra khỏi HTML câu hỏi để học sinh không thấy đáp án, đồng thời trả về giá trị đáp án sạch.
+   */
+  function extractInlineAnswerTagFromHtml(html) {
+    if (!html || typeof html !== 'string') return { cleanedHtml: html || '', answerRaw: '' };
+    const tagRegex = /\s*(?:<(?:strong|b|em|i|span)[^>]*>\s*)*[\[(]\s*(?:ĐS|Đáp\s*số|ĐA|Đáp\s*án|Answer|Key)\s*[:=\-]\s*([^\]\)]+?)\s*[\])](?:\s*<\/(?:strong|b|em|i|span)>)*\s*\.?\s*$/i;
+    const m = html.match(tagRegex);
+    if (!m) return { cleanedHtml: html, answerRaw: '' };
+    const answerRaw = getPlainText(m[1]).trim();
+    const cleanedHtml = html.slice(0, m.index).trim();
+    return { cleanedHtml, answerRaw };
+  }
+
+  function applyAnswerValueToQuestion(qObj, rawVal) {
+    if (!qObj || !rawVal) return false;
+    const val = String(rawVal).trim();
+    if (!val) return false;
+    if (qObj.part === 'part1') {
+      const letter = val.match(/[A-D]/i);
+      if (letter) { qObj.answer = letter[0].toUpperCase(); return true; }
+    } else if (qObj.part === 'part2') {
+      const vals = extractTrueFalseTokens(val);
+      if (vals.length > 0) {
+        vals.slice(0, 4).forEach((boolVal, idx) => {
+          if (qObj.statements[idx]) qObj.statements[idx].answer = boolVal;
+        });
+        if (!qObj.statements.length) qObj.pendingPart2Answers = vals.slice(0, 4);
+        return true;
+      }
+    } else if (qObj.part === 'part3') {
+      const clean = normalizeShortAnswerKey(val);
+      if (clean) { qObj.answer = clean; return true; }
+    } else if (qObj.part === 'part4') {
+      qObj.rubric += (qObj.rubric ? '\n' : '') + val;
+      qObj.inRubric = true;
+      return true;
+    }
+    return false;
+  }
+
+  function lookaheadBlocks(blocks, startIdx, maxLook, predicate) {
+    let checked = 0;
+    for (let k = startIdx; k < blocks.length && checked < maxLook; k++) {
+      const p = getPlainText(blocks[k].html);
+      if (!p) continue;
+      if (detectPartHeading(p) || isTrailingAnswerSectionHeading(p) || isEndOfExamMarker(p)) return false;
+      if (predicate(p, blocks[k])) return true;
+      checked++;
+    }
+    return false;
+  }
+
   function isEndOfExamMarker(plain) {
     const t = plain.toUpperCase().replace(/\s+/g, ' ').trim();
     return /^[-–—*\s]*HẾT[-–—*\s]*$/.test(t) || /^[-–—*\s]*HẾT\s*ĐỀ[-–—*\s]*$/.test(t);
@@ -135,33 +200,35 @@
     const blocks = [];
 
     if (typeof DOMParser !== 'undefined') {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(htmlStr, 'text/html');
-      const body = doc.body;
-      if (body) {
-        Array.from(body.childNodes).forEach((node) => {
-          if (node.nodeType === 1) {
-            const tag = node.tagName.toLowerCase();
-            if (tag === 'ol' || tag === 'ul') {
-              Array.from(node.children).forEach((li) => {
-                blocks.push({ tag: 'li', html: li.innerHTML, outerHtml: li.outerHTML });
-              });
-            } else if (tag === 'table') {
-              blocks.push({ tag: 'table', html: node.outerHTML, outerHtml: node.outerHTML, element: node });
-            } else if (tag === 'div' && node.children.length > 0 && !node.querySelector('img, svg') && node.children.length > 1) {
-              Array.from(node.children).forEach((ch) => {
-                blocks.push({ tag: ch.tagName.toLowerCase(), html: ch.innerHTML, outerHtml: ch.outerHTML });
-              });
-            } else {
-              blocks.push({ tag, html: node.innerHTML, outerHtml: node.outerHTML });
+      try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(htmlStr, 'text/html');
+        const body = doc && doc.body;
+        if (body) {
+          Array.from(body.childNodes).forEach((node) => {
+            if (node.nodeType === 1) {
+              const tag = node.tagName.toLowerCase();
+              if (tag === 'ol' || tag === 'ul') {
+                Array.from(node.children).forEach((li) => {
+                  blocks.push({ tag: 'li', html: li.innerHTML, outerHtml: li.outerHTML });
+                });
+              } else if (tag === 'table') {
+                blocks.push({ tag: 'table', html: node.outerHTML, outerHtml: node.outerHTML, element: node });
+              } else if (tag === 'div' && node.children.length > 0 && !node.querySelector('img, svg') && node.children.length > 1) {
+                Array.from(node.children).forEach((ch) => {
+                  blocks.push({ tag: ch.tagName.toLowerCase(), html: ch.innerHTML, outerHtml: ch.outerHTML });
+                });
+              } else {
+                blocks.push({ tag, html: node.innerHTML, outerHtml: node.outerHTML });
+              }
+            } else if (node.nodeType === 3 && node.nodeValue && node.nodeValue.trim()) {
+              const txt = node.nodeValue.trim();
+              blocks.push({ tag: 'p', html: txt, outerHtml: '<p>' + txt + '</p>' });
             }
-          } else if (node.nodeType === 3 && node.nodeValue && node.nodeValue.trim()) {
-            const txt = node.nodeValue.trim();
-            blocks.push({ tag: 'p', html: txt, outerHtml: '<p>' + txt + '</p>' });
-          }
-        });
-        return blocks;
-      }
+          });
+          return blocks;
+        }
+      } catch (_) {}
     }
 
     // Fallback khi chạy ngoài trình duyệt (VD: kiểm thử Node không có DOMParser)
@@ -192,7 +259,7 @@
    */
   function extractPart1OptionsFromHtml(html, plain) {
     if (!/(^|\s)\*?[A-D]\s*[.)]\s*/.test(plain)) return null;
-    const regex = /(?:^|\s|<br\s*\/?>|<\/?(?:strong|b|u|em|span)[^>]*>)(\*?\s*([A-D])\s*[.)])(?=\s|&nbsp;|<|$)/g;
+    const regex = /(?:^|\s|<br\s*\/?>|<\/?(?:strong|b|u|em|span)[^>]*>)(\*?\s*([A-D])\s*[.)])(?=\s|&nbsp;|<|\$|$)/g;
     const matches = [];
     let m;
     while ((m = regex.exec(html)) !== null) {
@@ -210,7 +277,13 @@
     const results = [];
     for (let i = 0; i < matches.length; i++) {
       const start = matches[i].index + matches[i].fullLen;
-      const end = i + 1 < matches.length ? matches[i + 1].index : html.length;
+      let end = i + 1 < matches.length ? matches[i + 1].index : html.length;
+      if (i + 1 < matches.length) {
+        // Nếu match kế tiếp bắt đầu bằng thẻ đóng (VD: </span> trước "B."), giữ nguyên thẻ đóng thuộc về phương án trước!
+        const nextPrefix = html.slice(matches[i + 1].index, matches[i + 1].index + matches[i + 1].fullLen);
+        const closingLead = nextPrefix.match(/^(<\/(?:strong|b|u|em|span)>)/i);
+        if (closingLead) end += closingLead[1].length;
+      }
       const content = html
         .slice(start, end)
         // Chỉ bỏ khoảng trắng & thẻ ĐÓNG thừa sau nhãn "A." (tuyệt đối KHÔNG xóa thẻ mở <span data-missing-media...>)
@@ -226,6 +299,60 @@
    */
   function normalizeVietnameseD(str) {
     return String(str || '').replace(/[\u00D0\u00F0\u0111]/g, 'Đ');
+  }
+
+  /**
+   * Kiểm tra xem chuỗi HTML/text có chứa công thức LaTeX hợp lệ hay không
+   * ($...$, $$...$$, \circ, \text{}, \frac{}{}, \cdot)
+   */
+  function hasValidLatexMarkup(raw) {
+    const s = String(raw || '');
+    if (!s) return false;
+    return (
+      /\$\$[\s\S]+?\$\$/.test(s) ||
+      /(?<!\\)\$(?!\s)([^$\r\n]+?)(?<!\s)\$/.test(s) ||
+      /\\(?:frac\s*\{|text\s*\{|circ\b|cdot\b|sqrt\s*[\[{]|pi\b|omega\b|Omega\b|Delta\b|times\b|pm\b|le\b|ge\b|approx\b)/.test(s)
+    );
+  }
+
+  /**
+   * Chuẩn hóa nhẹ phần chữ ngoài thẻ HTML và ngoài công thức LaTeX ($...$, $$...$$):
+   * - Tuyệt đối GIỮ NGUYÊN toàn bộ công thức LaTeX ($...$, $$...$$, \circ, \text{}, \frac{}{}, \cdot)
+   * - Tuyệt đối GIỮ NGUYÊN toàn bộ thẻ HTML (<img>, <span data-missing-media>, ...)
+   * - Chuẩn hóa dấu phẩy thập phân ("1 , 5" -> "1,5"), khoảng trắng đơn vị ("20  °C" -> "20 °C", "100  cm" -> "100 cm"),
+   *   ký tự Ð/ð -> Đ (tránh lỗi font cũ) và bỏ khoảng trắng thừa liên tiếp.
+   */
+  function normalizePlainOutsideLatex(textSegment) {
+    if (!textSegment) return '';
+    // Tách theo khối công thức $$...$$ hoặc $...$ để không bao giờ sửa bên trong LaTeX
+    const parts = String(textSegment).split(/(\$\$[\s\S]*?\$\$|\$[^$\r\n]+?\$)/g);
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      if (!seg) continue;
+      if (seg.startsWith('$') && seg.endsWith('$')) {
+        // Giữ nguyên công thức LaTeX, chỉ chuẩn hóa ký tự dấu trừ unicode nếu lọt vào
+        continue;
+      }
+      parts[i] = seg
+        .replace(/\u00A0/g, ' ')
+        .replace(/[\u00D0]/g, 'Đ')
+        .replace(/(\d)\s*,\s*(\d)/g, '$1,$2')
+        .replace(/(\d)\s{2,}(°C|°F|K|m\/s²|m\/s|km\/h|cm|mm|dm|km|m|kg|g|mg|N|J|kJ|W|kW|V|kV|mV|A|mA|Ω|kΩ|Hz|kHz|MHz|Pa|kPa|atm|mol|rad|s|phút|giờ|lít|m³|cm³|dm³)\b/g, '$1 $2')
+        .replace(/[ \t]{2,}/g, ' ');
+    }
+    return parts.join('');
+  }
+
+  function normalizeHtmlPreservingLatexAndTags(html) {
+    if (!html || typeof html !== 'string') return html || '';
+    // Tách thẻ HTML (<...>) khỏi phần text để không bao giờ chạm tới thuộc tính src Base64 hoặc data-*
+    const tokens = html.split(/(<[^>]+>)/g);
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      if (!tk || tk.startsWith('<')) continue;
+      tokens[i] = normalizePlainOutsideLatex(tk);
+    }
+    return tokens.join('');
   }
 
   /**
@@ -276,19 +403,23 @@
   function extractTableRows(tableHtml) {
     const rows = [];
     if (typeof DOMParser !== 'undefined') {
-      const doc = new DOMParser().parseFromString(tableHtml, 'text/html');
-      doc.querySelectorAll('tr').forEach((tr) => {
-        const cells = Array.from(tr.querySelectorAll('th, td')).map((c) => (c.textContent || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim());
-        if (cells.some(Boolean)) rows.push(cells);
-      });
-    } else {
-      const trMatches = tableHtml.match(/<tr[\s\S]*?<\/tr>/gi) || [];
-      trMatches.forEach((tr) => {
-        const tdMatches = tr.match(/<(?:td|th)[^>]*>([\s\S]*?)<\/(?:td|th)>/gi) || [];
-        const cells = tdMatches.map((td) => getPlainText(td));
-        if (cells.some(Boolean)) rows.push(cells);
-      });
+      try {
+        const doc = new DOMParser().parseFromString(tableHtml, 'text/html');
+        if (doc && typeof doc.querySelectorAll === 'function') {
+          doc.querySelectorAll('tr').forEach((tr) => {
+            const cells = Array.from(tr.querySelectorAll('th, td')).map((c) => (c.textContent || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim());
+            if (cells.some(Boolean)) rows.push(cells);
+          });
+          if (rows.length > 0) return rows;
+        }
+      } catch (_) {}
     }
+    const trMatches = tableHtml.match(/<tr[\s\S]*?<\/tr>/gi) || [];
+    trMatches.forEach((tr) => {
+      const tdMatches = tr.match(/<(?:td|th)[^>]*>([\s\S]*?)<\/(?:td|th)>/gi) || [];
+      const cells = tdMatches.map((td) => getPlainText(td));
+      if (cells.some(Boolean)) rows.push(cells);
+    });
     return rows;
   }
 
@@ -665,7 +796,13 @@
         heading: '',
         rawHtml: '',
         plainText: '',
-        appliedCount: 0
+        appliedCount: 0,
+        inlineTagCount: 0
+      },
+      _structureRecovery: {
+        unprefixedQuestionsRecovered: 0,
+        inlineAnswerTagsExtracted: 0,
+        implicitPartSwitches: 0
       }
     };
 
@@ -675,38 +812,85 @@
     let titleCaptured = false;
     let inTrailingAnswerSection = false;
     let seenEndOfExam = false;
+    const seenPartHeading = { part1: false, part2: false, part3: false, part4: false };
     const trailingAnswerBlocks = [];
 
     const flushQuestion = () => {
       if (!currentQ) return;
+      const norm = normalizeHtmlPreservingLatexAndTags;
+      // Kiểm tra lần cuối xem cuối stem có thẻ (ĐS: ...) nội tuyến chưa được bóc không
+      const stemInline = extractInlineAnswerTagFromHtml(currentQ.textHtml);
+      if (stemInline.answerRaw) {
+        currentQ.textHtml = stemInline.cleanedHtml;
+        if (applyAnswerValueToQuestion(currentQ, stemInline.answerRaw)) {
+          exam.answerKeySection.inlineTagCount++;
+          exam._structureRecovery.inlineAnswerTagsExtracted++;
+        }
+      }
       if (currentQ.part === 'part1') {
         exam.parts.part1.push({
           id: 'P1_' + (exam.parts.part1.length + 1),
-          text: currentQ.textHtml.trim(),
-          options: currentQ.options,
+          text: norm(currentQ.textHtml).trim(),
+          options: currentQ.options.map((op) => ({
+            key: op.key,
+            text: norm(op.text).trim()
+          })),
           answer: currentQ.answer || ''
         });
       } else if (currentQ.part === 'part2') {
+        if (Array.isArray(currentQ.pendingPart2Answers) && currentQ.statements.length > 0) {
+          currentQ.pendingPart2Answers.slice(0, 4).forEach((b, si) => {
+            if (currentQ.statements[si] && currentQ.statements[si].answer !== true && currentQ.statements[si].answer !== false) {
+              currentQ.statements[si].answer = b;
+            }
+          });
+        }
         exam.parts.part2.push({
           id: 'P2_' + (exam.parts.part2.length + 1),
-          text: currentQ.textHtml.trim(),
-          statements: currentQ.statements
+          text: norm(currentQ.textHtml).trim(),
+          statements: currentQ.statements.map((st) => ({
+            key: st.key,
+            text: norm(st.text).trim(),
+            answer: st.answer
+          }))
         });
       } else if (currentQ.part === 'part3') {
         exam.parts.part3.push({
           id: 'P3_' + (exam.parts.part3.length + 1),
-          text: currentQ.textHtml.trim(),
-          answer: currentQ.answer || ''
+          text: norm(currentQ.textHtml).trim(),
+          answer: normalizeShortAnswerKey(currentQ.answer || '')
         });
       } else if (currentQ.part === 'part4') {
         exam.parts.part4.push({
           id: 'P4_' + (exam.parts.part4.length + 1),
-          text: currentQ.textHtml.trim(),
+          text: norm(currentQ.textHtml).trim(),
           maxScore: currentQ.maxScore || 1.0,
           rubric: currentQ.rubric.trim()
         });
       }
       currentQ = null;
+    };
+
+    const startNewQuestion = (partKey, initialHtml, scoreVal, wasUnprefixed) => {
+      flushQuestion();
+      if (wasUnprefixed) exam._structureRecovery.unprefixedQuestionsRecovered++;
+      const inlineHit = extractInlineAnswerTagFromHtml(initialHtml);
+      currentQ = {
+        part: partKey,
+        textHtml: inlineHit.cleanedHtml,
+        options: [],
+        statements: [],
+        answer: '',
+        maxScore: scoreVal || 1.0,
+        rubric: '',
+        inRubric: false,
+        hasCapturedAnswer: false
+      };
+      if (inlineHit.answerRaw && applyAnswerValueToQuestion(currentQ, inlineHit.answerRaw)) {
+        currentQ.hasCapturedAnswer = true;
+        exam.answerKeySection.inlineTagCount++;
+        exam._structureRecovery.inlineAnswerTagsExtracted++;
+      }
     };
 
     const appendToCurrent = (html) => {
@@ -793,49 +977,97 @@
         }
         flushQuestion();
         currentPart = partHit;
+        seenPartHeading[partHit] = true;
         continue;
       }
 
-      // 2. Bắt đầu câu hỏi mới: "Câu 1:" / "Câu 1." / "Bài 1 (2.0 điểm):" (riêng Phần IV hỗ trợ thêm "1. ...", "2) ...")
+      // 2. Bắt đầu câu hỏi mới:
+      //    (a) Có tiền tố rõ ràng: "Câu 1:" / "Câu 1." / "Bài 1 (2.0 điểm):" / "1. ..." / "2) ..."
       const qMatch = plain.match(/^(?:C[âa]u|B[àa]i)\s*(\d+)\s*(?:\(([\d.,]+)\s*(?:đ|điểm)\))?\s*[:.)]\s*/i);
-      const p4NumMatch = (!qMatch && currentPart === 'part4')
-        ? plain.match(/^(\d+)\s*[.)]\s*(?:\(([\d.,]+)\s*(?:đ|điểm)\))?\s*/)
+      const isInlineAnswerLine = /^(?:[\[(]?\s*(?:Đáp\s*án|Đáp\s*số|ĐA|ĐS|Answer|Key)\s*[:=\-]|Hướng\s*dẫn\s*chấm|Lời\s*giải|Gợi\s*ý|Biểu\s*điểm)/i.test(plain);
+      const numericLeadMatch = (!qMatch && !isInlineAnswerLine && (plain.length >= 6 || hasMedia))
+        ? plain.match(/^(\d{1,2})\s*[.)]\s*(?:\(([\d.,]+)\s*(?:đ|điểm)\))?\s*(?!\s*[A-D]\s*$)/)
         : null;
 
-      if (qMatch || p4NumMatch) {
-        flushQuestion();
+      if (qMatch || numericLeadMatch) {
         const cleanedHtml = qMatch
           ? html.replace(/^\s*(?:<[^>]+>\s*)*(?:C[âa]u|B[àa]i)\s*\d+\s*(?:\([\d.,]+\s*(?:đ|điểm)\))?\s*[:.)]\s*(?:<\/[^>]+>\s*)*/i, '')
-          : html.replace(/^\s*(?:<[^>]+>\s*)*\d+\s*[.)]\s*(?:\([\d.,]+\s*(?:đ|điểm)\))?\s*(?:<\/[^>]+>\s*)*/i, '');
-        const scoreStr = qMatch ? qMatch[2] : p4NumMatch[2];
+          : html.replace(/^\s*(?:<[^>]+>\s*)*\d{1,2}\s*[.)]\s*(?:\([\d.,]+\s*(?:đ|điểm)\))?\s*(?:<\/[^>]+>\s*)*/i, '');
+        const scoreStr = qMatch ? qMatch[2] : numericLeadMatch[2];
         const scoreMatch = scoreStr ? parseFloat(scoreStr.replace(',', '.')) : null;
-        currentQ = {
-          part: currentPart,
-          textHtml: cleanedHtml,
-          options: [],
-          statements: [],
-          answer: '',
-          maxScore: scoreMatch || 1.0,
-          rubric: '',
-          inRubric: false
-        };
+        startNewQuestion(currentPart, cleanedHtml, scoreMatch || 1.0, !qMatch);
         continue;
+      }
+
+      //    (b) Tự phục hồi ranh giới câu khi file THIẾU tiền tố "Câu X." ở đầu dòng
+      //        (VD: danh sách đánh số tự động <ol><li> của Word hoặc câu nối tiếp sau khi đã đủ A..D / a..d / (ĐS: ...))
+      const looksLikeP1Opt = currentPart === 'part1' && Boolean(extractPart1OptionsFromHtml(html, plain));
+      const looksLikeP2Stmt = currentPart === 'part2' && /^(\*?)([a-d])\s*[.)]\s*(.+)$/i.test(plain);
+      const isImageOnlyBlock = hasMedia && plain.replace(/⚠️\s*\[[^\]]+\]/g, '').trim().length < 4;
+
+      if (!isInlineAnswerLine && !looksLikeP1Opt && !looksLikeP2Stmt && !isSectionInstructionLine(plain)) {
+        // Trường hợp danh sách đánh số Word (<ol><li>) -> mỗi <li> là 1 câu mới
+        if (blk.tag === 'li' && !isImageOnlyBlock && (plain.length >= 6 || hasMedia)) {
+          startNewQuestion(currentPart, html, 1.0, true);
+          continue;
+        }
+
+        // Phần I: câu hiện tại đã đủ 4 phương án A..D -> đoạn tiếp theo là câu mới không cần tiền tố "Câu X."
+        if (currentPart === 'part1' && currentQ && currentQ.options.length >= 4 && !isImageOnlyBlock) {
+          startNewQuestion('part1', html, 1.0, true);
+          continue;
+        }
+
+        // Phần I: ngay sau tiêu đề PHẦN I (chưa có currentQ) và phía sau có phương án A./B./C./D.
+        if (currentPart === 'part1' && !currentQ && !isImageOnlyBlock && (seenPartHeading.part1 || lookaheadBlocks(blocks, i + 1, 5, (p, b) => Boolean(extractPart1OptionsFromHtml(b.html, p))))) {
+          if (lookaheadBlocks(blocks, i + 1, 5, (p, b) => Boolean(extractPart1OptionsFromHtml(b.html, p)))) {
+            startNewQuestion('part1', html, 1.0, true);
+            continue;
+          }
+        }
+
+        // Phần II: câu hiện tại đã đủ 4 ý a/b/c/d -> đoạn tiếp theo là câu Phần II mới
+        if (currentPart === 'part2' && currentQ && currentQ.statements.length >= 4 && !isImageOnlyBlock) {
+          startNewQuestion('part2', html, 1.0, true);
+          continue;
+        }
+
+        // Phần II: ngay sau tiêu đề PHẦN II và phía sau có ý a)/b)
+        if (currentPart === 'part2' && !currentQ && !isImageOnlyBlock && (seenPartHeading.part2 || lookaheadBlocks(blocks, i + 1, 5, (p) => /^[a-d]\s*[.)]\s+/i.test(p)))) {
+          if (lookaheadBlocks(blocks, i + 1, 5, (p) => /^[a-d]\s*[.)]\s+/i.test(p))) {
+            startNewQuestion('part2', html, 1.0, true);
+            continue;
+          }
+        }
+
+        // Phần III: sau tiêu đề PHẦN III không có "Câu X." -> tự mở câu mới khi chưa có currentQ,
+        // hoặc khi câu trước đã có đáp số (ĐS: ...), hoặc cả 2 đoạn đều là câu hỏi độc lập kết thúc bằng '?'
+        if (currentPart === 'part3' && seenPartHeading.part3 && !isImageOnlyBlock) {
+          if (!currentQ && plain.length >= 12) {
+            startNewQuestion('part3', html, 1.0, true);
+            continue;
+          }
+          if (currentQ && currentQ.hasCapturedAnswer && plain.length >= 10) {
+            startNewQuestion('part3', html, 1.0, true);
+            continue;
+          }
+          if (currentQ && !currentQ.hasCapturedAnswer && plain.length >= 25) {
+            const prevPlain = getPlainText(currentQ.textHtml);
+            const prevEndedQ = /[?？]\s*$/.test(prevPlain) || /(?:làm\s*tròn|bao\s*nhiêu|tính\s*bằng)\b[^.]*[.?]?\s*$/i.test(prevPlain);
+            const curHasInlineAns = Boolean(extractInlineAnswerTagFromHtml(html).answerRaw);
+            if (prevEndedQ && (/[?？]\s*$/.test(plain) || curHasInlineAns)) {
+              startNewQuestion('part3', html, 1.0, true);
+              continue;
+            }
+          }
+        }
       }
 
       if (!currentQ) {
         // Nếu đang ở Phần IV (Tự luận) mà giáo viên viết đề bài trực tiếp không đánh số "Câu 1:", tự mở Câu 1
-        if (currentPart === 'part4' && (plain.length >= 10 || hasMedia) && !/^(Học sinh|Thí sinh|Ghi chú|Lưu ý)/i.test(plain)) {
+        if (currentPart === 'part4' && (plain.length >= 10 || hasMedia) && !isSectionInstructionLine(plain)) {
           const inlineScore = plain.match(/\(([\d.,]+)\s*(?:đ|điểm)\)/i);
-          currentQ = {
-            part: 'part4',
-            textHtml: html,
-            options: [],
-            statements: [],
-            answer: '',
-            maxScore: inlineScore ? (parseFloat(inlineScore[1].replace(',', '.')) || 1.0) : 1.0,
-            rubric: '',
-            inRubric: false
-          };
+          startNewQuestion('part4', html, inlineScore ? (parseFloat(inlineScore[1].replace(',', '.')) || 1.0) : 1.0, true);
           continue;
         }
         const formattedHeader = formatHeaderBlockText(html);
@@ -846,25 +1078,13 @@
         continue;
       }
 
-      // 3. Dòng Đáp án / Hướng dẫn chấm đi kèm ngay dưới từng câu
-      const ansMatch = plain.match(/^(?:Đáp\s*án|ĐA|Answer|Key)\s*[:\-]\s*(.+)$/i);
+      // 3. Dòng Đáp án / (ĐS: ...) / Hướng dẫn chấm đi kèm ngay dưới từng câu
+      const ansMatch = plain.match(/^[\[(]?\s*(?:Đáp\s*án|Đáp\s*số|ĐA|ĐS|Answer|Key)\s*[:=\-]\s*(.+?)\s*[\])]?\.?$/i);
       if (ansMatch) {
-        const val = ansMatch[1].trim();
-        if (currentQ.part === 'part1') {
-          const letter = val.match(/[A-D]/i);
-          if (letter) currentQ.answer = letter[0].toUpperCase();
-        } else if (currentQ.part === 'part2') {
-          const vals = extractTrueFalseTokens(val);
-          vals.slice(0, 4).forEach((boolVal, idx) => {
-            if (currentQ.statements[idx]) {
-              currentQ.statements[idx].answer = boolVal;
-            }
-          });
-        } else if (currentQ.part === 'part3') {
-          currentQ.answer = val;
-        } else if (currentQ.part === 'part4') {
-          currentQ.rubric += (currentQ.rubric ? '\n' : '') + val;
-          currentQ.inRubric = true;
+        if (applyAnswerValueToQuestion(currentQ, ansMatch[1])) {
+          currentQ.hasCapturedAnswer = true;
+          exam.answerKeySection.inlineTagCount++;
+          exam._structureRecovery.inlineAnswerTagsExtracted++;
         }
         continue;
       }
@@ -881,10 +1101,22 @@
         const optsExtracted = extractPart1OptionsFromHtml(html, plain);
         if (optsExtracted && optsExtracted.length > 0) {
           optsExtracted.forEach((op) => {
-            currentQ.options.push({ key: op.key, text: op.text });
-            if (op.isMarked && !currentQ.answer) currentQ.answer = op.key;
+            const optInline = extractInlineAnswerTagFromHtml(op.text);
+            currentQ.options.push({ key: op.key, text: optInline.cleanedHtml });
+            if (op.isMarked && !currentQ.answer) { currentQ.answer = op.key; currentQ.hasCapturedAnswer = true; }
+            if (optInline.answerRaw && applyAnswerValueToQuestion(currentQ, optInline.answerRaw)) {
+              currentQ.hasCapturedAnswer = true;
+              exam.answerKeySection.inlineTagCount++;
+              exam._structureRecovery.inlineAnswerTagsExtracted++;
+            }
           });
           continue;
+        }
+        // Tự phục hồi ranh giới sang Phần II nếu đang ở Phần I (câu chưa có A..D) mà xuất hiện ý a)
+        if (currentQ.options.length === 0 && exam.parts.part1.length > 0 && /^(\*?)a\s*[.)]\s+/i.test(plain) && lookaheadBlocks(blocks, i + 1, 3, (p) => /^(\*?)b\s*[.)]\s+/i.test(p))) {
+          currentQ.part = 'part2';
+          currentPart = 'part2';
+          exam._structureRecovery.implicitPartSwitches++;
         }
       }
 
@@ -907,6 +1139,18 @@
           currentQ.statements.push({ key, text: stHtml, answer: ans });
           continue;
         }
+      }
+
+      // Kiểm tra thẻ (ĐS: ...) nội tuyến nằm ở cuối đoạn tiếp nối (VD: câu Phần III có 2 đoạn)
+      const contInline = extractInlineAnswerTagFromHtml(html);
+      if (contInline.answerRaw) {
+        if (contInline.cleanedHtml) appendToCurrent(contInline.cleanedHtml);
+        if (applyAnswerValueToQuestion(currentQ, contInline.answerRaw)) {
+          currentQ.hasCapturedAnswer = true;
+          exam.answerKeySection.inlineTagCount++;
+          exam._structureRecovery.inlineAnswerTagsExtracted++;
+        }
+        continue;
       }
 
       // Nội dung tiếp nối (đồ thị, hình ảnh, công thức nằm ở đoạn kế tiếp của câu hỏi)
@@ -1246,6 +1490,11 @@
     extractTrueFalseTokens,
     normalizeVietnameseD,
     normalizeShortAnswerKey,
+    hasValidLatexMarkup,
+    normalizeHtmlPreservingLatexAndTags,
+    extractInlineAnswerTagFromHtml,
+    isSectionInstructionLine,
+    formatHeaderBlockText,
     looksLikeAnswerKeyTable,
     detectPartHeading,
     isTrailingAnswerSectionHeading,
@@ -1253,6 +1502,6 @@
   };
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseCv7991FromMammothHtml, applyQuickAnswersToExam, extractAnswerKeySnapshot, auditQuickAnswerInput, detectPartHeading };
+    module.exports = { parseCv7991FromMammothHtml, applyQuickAnswersToExam, extractAnswerKeySnapshot, auditQuickAnswerInput, detectPartHeading, hasValidLatexMarkup, normalizeHtmlPreservingLatexAndTags };
   }
 })(typeof window !== 'undefined' ? window : globalThis);

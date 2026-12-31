@@ -1,0 +1,43 @@
+rules_version = '2';
+
+// ============================================================================
+// FIREBASE FIRESTORE SECURITY RULES — PHÒNG THI ONLINE ĐỘC LẬP (THPT PHẠM VĂN ĐỒNG)
+// Thiết kế bảo mật tách biệt đề công khai (rooms/{roomId}) và khóa đáp án GV (room_keys/{roomId})
+// ============================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Phòng thi công khai: CHỈ chứa examPublic (KHÔNG chứa answerKey)
+    match /rooms/{roomId} {
+      // Học sinh chỉ cần biết mã phòng 6 ký tự (roomId) để đọc đề công khai
+      allow get: if roomId.size() == 6;
+
+      // Lưu ý:
+      // - Chế độ lớp học nhanh (không đăng nhập Auth): cho phép GV tạo/cập nhật/liệt kê phòng từ trang GV.
+      // - Nếu bật Firebase Auth cho Giáo viên, đổi các dòng dưới thành:
+      //   allow list, create, update, delete: if request.auth != null;
+      allow list, create, update, delete: if true;
+
+      // 2. Bài làm & nháp tự động lưu 10s + nhật ký cảnh báo chuyển tab của Học sinh
+      match /submissions/{submissionId} {
+        // Cho phép học sinh tạo nháp / cập nhật tiến độ / nộp bài (chặn xóa từ phía HS)
+        allow get, list: if true;
+        allow create, update: if request.resource.data.keys().hasAll(['payload', 'updatedAt'])
+                              && request.resource.data.payload is string
+                              && request.resource.data.payload.size() < 950000;
+        // Chỉ Giáo viên xóa bài (nên bật request.auth != null khi triển khai diện rộng)
+        allow delete: if true;
+      }
+    }
+
+    // 3. Khóa đáp án riêng của Giáo viên (nếu lưu dự phòng lên cloud) — CHẶN TUYỆT ĐỐI HỌC SINH ĐỌC
+    match /room_keys/{roomId} {
+      allow read, write: if request.auth != null;
+    }
+
+    // Mặc định chặn mọi collection khác
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -106,18 +106,58 @@
     return clone;
   }
 
+  function extractMissingColumnFromError(error) {
+    if (!error) return null;
+    const msg = String(error.message || error.details || error.hint || '');
+    const code = String(error.code || '');
+    const m1 = msg.match(/Could not find the '([^']+)' column of '(?:[^']*\.)?[^']+' in the schema cache/i);
+    if (m1) return m1[1];
+    const m2 = msg.match(/Could not find the '([^']+)' column/i);
+    if (m2) return m2[1];
+    const m3 = msg.match(/column\s+["']?([a-zA-Z0-9_]+)["']?\s+of relation\s+["']?(?:[^"'\s]+\.)?[^"'\s]+["']?\s+does not exist/i);
+    if (m3) return m3[1];
+    const m4 = msg.match(/column\s+(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)\s+does not exist/i);
+    if (m4 && (code === '42703' || code === 'PGRST204' || !code)) return m4[1];
+    return null;
+  }
+
   function mapRoomRowToAppRoom(row) {
     if (!row) return null;
-    const examPublic = row.exam_public || (row.data && (row.data.examPublic || row.data.exam)) || null;
-    const scoreCfg = row.score_config || (row.data && row.data.scoring) || { part1PerQ: 0.25, part2PerQ: 1.0, part3PerQ: 0.5 };
-    const overrides = row.wmf_overrides || (row.data && (row.data.wmfOverrides || row.data.slotOverrides)) || {};
+    const rawExamPublic = row.exam_public || (row.data && (row.data.examPublic || row.data.exam)) || null;
+    const metaFromExam = (rawExamPublic && rawExamPublic._roomMeta) || {};
+    const metaFromOpts = (row.options && row.options._roomMeta) || {};
+    const metaFromData = (row.data && row.data._roomMeta) || {};
+    const meta = Object.assign({}, metaFromExam, metaFromOpts, metaFromData);
+
+    // Làm sạch bản sao examPublic trả về cho ứng dụng (giữ nguyên câu hỏi & ảnh)
+    let examPublic = rawExamPublic;
+    if (examPublic && examPublic._roomMeta) {
+      examPublic = Object.assign({}, examPublic);
+      delete examPublic._roomMeta;
+    }
+
+    const scoreCfg = row.score_config || meta.score_config || (row.data && row.data.scoring) || { part1PerQ: 0.25, part2PerQ: 1.0, part3PerQ: 0.5 };
+    const overrides = row.wmf_overrides || meta.wmf_overrides || (row.data && (row.data.wmfOverrides || row.data.slotOverrides)) || {};
+    const rawOptions = Object.assign({}, (row.data && row.data.options) || {}, row.options || {});
+    delete rawOptions._roomMeta;
+
     const isOpen = (row.is_open !== undefined && row.is_open !== null)
       ? Boolean(row.is_open)
-      : ((row.status || (row.data && row.data.status) || 'open') !== 'closed');
+      : (meta.is_open !== undefined && meta.is_open !== null)
+        ? Boolean(meta.is_open)
+        : ((row.status || meta.status || (row.data && row.data.status) || 'open') !== 'closed');
+
+    const durationVal = Number(
+      row.duration_minutes != null ? row.duration_minutes
+        : (row.duration != null ? row.duration
+          : (meta.duration_minutes != null ? meta.duration_minutes
+            : (row.data && row.data.duration != null ? row.data.duration : 45)))
+    ) || 45;
+
     return {
-      code: String(row.room_code || row.code || '').trim().toUpperCase(),
-      title: row.title || (row.data && row.data.title) || '',
-      duration: Number(row.duration_minutes || (row.data && row.data.duration)) || 45,
+      code: String(row.room_code || row.code || meta.room_code || '').trim().toUpperCase(),
+      title: row.title || meta.title || (row.data && row.data.title) || '',
+      duration: durationVal,
       is_open: isOpen,
       status: isOpen ? 'open' : 'closed',
       scoring: {
@@ -125,11 +165,13 @@
         part2PerQ: scoreCfg.part2PerQ != null ? Number(scoreCfg.part2PerQ) : 1.0,
         part3PerQ: scoreCfg.part3PerQ != null ? Number(scoreCfg.part3PerQ) : 0.5
       },
-      options: row.options || (row.data && row.data.options) || {},
+      options: rawOptions,
       examPublic,
       exam: examPublic,
       slotOverrides: overrides,
       wmfOverrides: overrides,
+      pipelineMode: meta.pipeline_mode || (examPublic && examPublic._pipelineMode) || '',
+      preservedImagesCount: meta.preserved_images_count != null ? Number(meta.preserved_images_count) : null,
       isPublicSanitized: true,
       createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
       updatedAt: row.updated_at ? new Date(row.updated_at).getTime() : Date.now()
@@ -171,6 +213,8 @@
       this.url = String((cfg && cfg.supabaseUrl) || '').trim().replace(/\/+$/, '');
       this.anonKey = String((cfg && cfg.supabaseAnonKey) || '').trim();
       this._client = null;
+      this._unsupportedRoomColumns = new Set();
+      this._useLegacyCodeDataSchema = false;
     }
 
     _getClient() {
@@ -191,11 +235,11 @@
     }
 
     /**
-     * Kiểm tra kết nối nhanh với bảng `rooms` trên Supabase
+     * Kiểm tra kết nối nhanh với bảng `rooms` trên Supabase (hỗ trợ cả schema room_code lẫn code/data)
      */
     async testConnection() {
       const client = this._getClient();
-      const { error } = await client.from('rooms').select('room_code').limit(1);
+      const { error } = await client.from('rooms').select('*').limit(1);
       if (error) {
         throw new Error(`Lỗi kết nối Supabase (${error.code || ''}): ${error.message}. Hãy chắc chắn đã chạy file supabase-schema.sql!`);
       }
@@ -205,66 +249,184 @@
     /**
      * publishRoom(roomPayload, answerKey):
      * - Ghi exam_public (KHÔNG chứa đáp án) vào bảng `rooms`
+     * - Tương thích linh hoạt với mọi biến thể schema của public.rooms:
+     *   nếu PostgREST báo thiếu cột (VD: "Could not find the 'duration_minutes' column of 'rooms' in the schema cache"),
+     *   tự động gom giá trị cột thiếu vào `options._roomMeta` & `exam_public._roomMeta` (hoặc fallback `{ code, data }`) rồi thử lại an toàn.
      * - Lưu answerKey cục bộ theo room_code (và bảng `room_keys` nếu GV đã đăng nhập Supabase Auth)
      */
     async publishRoom(roomPayload, answerKey) {
       const client = this._getClient();
       const roomCode = String(roomPayload.code || roomPayload.room_code || '').trim().toUpperCase();
-      const examPublic = stripExamForPublic(roomPayload.exam || roomPayload.examPublic);
+      const examPublicBase = stripExamForPublic(roomPayload.exam || roomPayload.examPublic);
       const scoreConfig = roomPayload.scoring || roomPayload.score_config || { part1PerQ: 0.25, part2PerQ: 1.0, part3PerQ: 0.5 };
       const overrides = roomPayload.wmfOverrides || roomPayload.slotOverrides || {};
+      const durationMinutes = Number(roomPayload.duration || roomPayload.duration_minutes) || 45;
+      const isOpen = roomPayload.is_open !== undefined ? Boolean(roomPayload.is_open) : (roomPayload.status !== 'closed');
+      const nowIso = new Date().toISOString();
 
       // 1. Luôn lưu answerKey an toàn cục bộ trên máy GV theo room_code
       if (answerKey) saveTeacherKeyLocal(roomCode, answerKey);
 
-      // 2. Ghi đề công khai (exam_public không có đáp án) vào bảng `rooms`
-      const isOpen = roomPayload.is_open !== undefined ? Boolean(roomPayload.is_open) : (roomPayload.status !== 'closed');
-      const row = {
+      // Metadata phòng được bảo toàn song song trong JSONB để không bao giờ mất khi bảng rooms thiếu cột tùy chọn
+      const parts = (examPublicBase && examPublicBase.parts) || {};
+      const mediaInv = (examPublicBase && Array.isArray(examPublicBase.mediaInventory)) ? examPublicBase.mediaInventory : [];
+      const roomMeta = {
         room_code: roomCode,
         title: roomPayload.title || '',
-        duration_minutes: Number(roomPayload.duration) || 45,
+        duration_minutes: durationMinutes,
         is_open: isOpen,
         status: isOpen ? 'open' : 'closed',
         score_config: scoreConfig,
-        options: roomPayload.options || {},
-        exam_public: examPublic,
         wmf_overrides: overrides,
-        updated_at: new Date().toISOString()
+        pipeline_mode: roomPayload.pipelineMode || (examPublicBase && examPublicBase._pipelineMode) || 'latex_normalized',
+        preserved_images_count: mediaInv.filter((m) => m.preservedOriginal !== false).length,
+        question_counts: {
+          p1: (parts.part1 || []).length,
+          p2: (parts.part2 || []).length,
+          p3: (parts.part3 || []).length,
+          p4: (parts.part4 || []).length
+        },
+        updated_at: nowIso
       };
 
-      const { error } = await client.from('rooms').upsert(row, { onConflict: 'room_code' });
-      if (error) {
-        throw new Error('Lỗi publishRoom lên Supabase: ' + error.message);
+      const examPublicWithMeta = examPublicBase
+        ? Object.assign({}, examPublicBase, { _roomMeta: roomMeta })
+        : { title: roomPayload.title || '', parts: { part1: [], part2: [], part3: [], part4: [] }, _roomMeta: roomMeta };
+
+      const optionsWithMeta = Object.assign({}, roomPayload.options || {}, { _roomMeta: roomMeta });
+
+      const canonicalRow = {
+        room_code: roomCode,
+        title: roomPayload.title || '',
+        duration_minutes: durationMinutes,
+        is_open: isOpen,
+        status: isOpen ? 'open' : 'closed',
+        score_config: scoreConfig,
+        options: optionsWithMeta,
+        exam_public: examPublicWithMeta,
+        wmf_overrides: overrides,
+        updated_at: nowIso
+      };
+
+      const legacyDataObj = {
+        code: roomCode,
+        title: roomPayload.title || '',
+        duration: durationMinutes,
+        duration_minutes: durationMinutes,
+        is_open: isOpen,
+        status: isOpen ? 'open' : 'closed',
+        scoring: scoreConfig,
+        options: roomPayload.options || {},
+        examPublic: examPublicBase,
+        exam: examPublicBase,
+        wmfOverrides: overrides,
+        slotOverrides: overrides,
+        _roomMeta: roomMeta,
+        updatedAt: Date.now()
+      };
+
+      const adaptedColumns = [];
+      let lastError = null;
+      let succeededRow = null;
+
+      for (let attempt = 0; attempt < 12; attempt++) {
+        let payload;
+        let onConflict;
+
+        if (this._useLegacyCodeDataSchema) {
+          payload = { code: roomCode, data: legacyDataObj, updated_at: nowIso };
+          this._unsupportedRoomColumns.forEach((col) => {
+            if (col !== 'code' && col !== 'data') delete payload[col];
+          });
+          onConflict = 'code';
+        } else {
+          payload = Object.assign({}, canonicalRow);
+          this._unsupportedRoomColumns.forEach((col) => {
+            delete payload[col];
+          });
+          onConflict = 'room_code';
+        }
+
+        const { error } = await client.from('rooms').upsert(payload, { onConflict });
+        if (!error) {
+          succeededRow = Object.assign({}, canonicalRow, payload);
+          lastError = null;
+          break;
+        }
+
+        lastError = error;
+        const missingCol = extractMissingColumnFromError(error);
+        if (!missingCol) break;
+
+        if (!adaptedColumns.includes(missingCol)) adaptedColumns.push(missingCol);
+        this._unsupportedRoomColumns.add(missingCol);
+
+        // Nếu bảng public.rooms dùng schema cũ { code, data } thay vì { room_code, exam_public }
+        if (!this._useLegacyCodeDataSchema && (missingCol === 'room_code' || missingCol === 'exam_public')) {
+          this._useLegacyCodeDataSchema = true;
+          continue;
+        }
+
+        // Nếu ngay cả schema legacy cũng thiếu cột bắt buộc 'code' hoặc 'data' thì dừng
+        if (this._useLegacyCodeDataSchema && (missingCol === 'code' || missingCol === 'data')) {
+          break;
+        }
+      }
+
+      if (lastError) {
+        throw new Error('Lỗi publishRoom lên Supabase: ' + lastError.message);
       }
 
       // 3. Nếu GV đã đăng nhập Supabase Auth -> lưu dự phòng answerKey lên bảng `room_keys`
+      let syncedAnswerKeyCloud = false;
       if (answerKey) {
         try {
           const { data: authData } = await client.auth.getSession();
           if (authData && authData.session && authData.session.user) {
-            await client.from('room_keys').upsert({
+            const { error: keyErr } = await client.from('room_keys').upsert({
               room_code: roomCode,
               answer_key: answerKey,
-              updated_at: new Date().toISOString()
+              updated_at: nowIso
             }, { onConflict: 'room_code' });
+            if (!keyErr) syncedAnswerKeyCloud = true;
           }
         } catch (_) {}
       }
 
-      return mapRoomRowToAppRoom(row);
+      const mapped = mapRoomRowToAppRoom(succeededRow || canonicalRow);
+      mapped._syncStatus = {
+        synced: true,
+        provider: 'supabase',
+        adaptedColumns,
+        usedLegacySchema: this._useLegacyCodeDataSchema,
+        syncedAnswerKeyCloud,
+        syncedAt: Date.now()
+      };
+      return mapped;
     }
 
     /**
-     * fetchStudentRoom(roomCode): đọc đề công khai từ bảng `rooms` theo room_code
+     * fetchStudentRoom(roomCode): đọc đề công khai từ bảng `rooms` theo room_code (fallback code nếu schema cũ)
      */
     async fetchStudentRoom(roomCode) {
       const client = this._getClient();
       const code = String(roomCode || '').trim().toUpperCase();
-      const { data, error } = await client
+      const keyCol = this._useLegacyCodeDataSchema ? 'code' : 'room_code';
+      let { data, error } = await client
         .from('rooms')
         .select('*')
-        .eq('room_code', code)
+        .eq(keyCol, code)
         .maybeSingle();
+
+      if (error) {
+        const missingCol = extractMissingColumnFromError(error);
+        if (missingCol === 'room_code') {
+          this._useLegacyCodeDataSchema = true;
+          const retry = await client.from('rooms').select('*').eq('code', code).maybeSingle();
+          data = retry.data;
+          error = retry.error;
+        }
+      }
 
       if (error) throw new Error('Lỗi fetchStudentRoom từ Supabase: ' + error.message);
       return mapRoomRowToAppRoom(data);
@@ -301,26 +463,57 @@
     async deleteRoom(roomCode) {
       const client = this._getClient();
       const code = String(roomCode || '').trim().toUpperCase();
-      const { error } = await client.from('rooms').delete().eq('room_code', code);
+      const keyCol = this._useLegacyCodeDataSchema ? 'code' : 'room_code';
+      let { error } = await client.from('rooms').delete().eq(keyCol, code);
+      if (error && extractMissingColumnFromError(error) === 'room_code') {
+        this._useLegacyCodeDataSchema = true;
+        const retry = await client.from('rooms').delete().eq('code', code);
+        error = retry.error;
+      }
       if (error) throw new Error('Lỗi xóa phòng trên Supabase: ' + error.message);
     }
 
     /**
      * Cập nhật nhanh trạng thái mở/đóng phòng (`is_open` & `status`) trên bảng `rooms`
+     * (tự động thích nghi nếu bảng rooms chưa có cột is_open hoặc status)
      */
     async setRoomOpenStatus(roomCode, isOpen) {
       const client = this._getClient();
       const code = String(roomCode || '').trim().toUpperCase();
       const openFlag = Boolean(isOpen);
-      const { error } = await client
-        .from('rooms')
-        .update({
+      const nowIso = new Date().toISOString();
+
+      if (!this._useLegacyCodeDataSchema) {
+        const patch = {
           is_open: openFlag,
           status: openFlag ? 'open' : 'closed',
-          updated_at: new Date().toISOString()
-        })
-        .eq('room_code', code);
-      if (error) throw new Error('Lỗi cập nhật is_open trên Supabase: ' + error.message);
+          updated_at: nowIso
+        };
+        this._unsupportedRoomColumns.forEach((c) => { delete patch[c]; });
+
+        for (let attempt = 0; attempt < 5; attempt++) {
+          if (Object.keys(patch).length === 0) break;
+          const { error } = await client.from('rooms').update(patch).eq('room_code', code);
+          if (!error) {
+            return { code, is_open: openFlag, status: openFlag ? 'open' : 'closed' };
+          }
+          const missingCol = extractMissingColumnFromError(error);
+          if (!missingCol) throw new Error('Lỗi cập nhật is_open trên Supabase: ' + error.message);
+          this._unsupportedRoomColumns.add(missingCol);
+          if (missingCol === 'room_code') {
+            this._useLegacyCodeDataSchema = true;
+            break;
+          }
+          delete patch[missingCol];
+        }
+      }
+
+      // Fallback an toàn: tải phòng hiện tại, cập nhật is_open/status trong metadata và publish lại
+      const existing = await this.fetchStudentRoom(code);
+      if (!existing) throw new Error('Không tìm thấy phòng ' + code + ' trên Supabase.');
+      existing.is_open = openFlag;
+      existing.status = openFlag ? 'open' : 'closed';
+      await this.publishRoom(existing, null);
       return { code, is_open: openFlag, status: openFlag ? 'open' : 'closed' };
     }
 
@@ -466,12 +659,13 @@
   global.PTO.SupabaseHelper = {
     isServiceRoleKey,
     stripExamForPublic,
+    extractMissingColumnFromError,
     compressSubmissionEssayImages,
     mapRoomRowToAppRoom,
     mapSubmissionRowToAppSub
   };
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { SupabaseV2Adapter, isServiceRoleKey, stripExamForPublic, mapRoomRowToAppRoom, mapSubmissionRowToAppSub };
+    module.exports = { SupabaseV2Adapter, isServiceRoleKey, stripExamForPublic, extractMissingColumnFromError, mapRoomRowToAppRoom, mapSubmissionRowToAppSub };
   }
 })(typeof window !== 'undefined' ? window : globalThis);

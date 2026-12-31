@@ -201,6 +201,7 @@
                 </div>
                 <div style="width:100%;margin-top:8px;">
                   <input type="text" id="shareStudentUrlInput" class="input input-sm" readonly style="font-size:0.78rem;background:#ffffff;" title="Đường link gửi cho học sinh (?mode=student&room=XXXXXX)" />
+                  <div id="roomPublishStatusSummary" class="text-xs hidden" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;color:#1e293b;line-height:1.5;"></div>
                   <div id="fileProtocolWarning" class="text-xs hidden" style="color:#b45309;margin-top:5px;">
                     ⚠️ Đang mở qua <code>file://</code> trên máy cá nhân — hãy đưa thư mục lên <strong>GitHub Pages / HTTPS</strong> để gửi link cho học sinh làm bài từ xa.
                   </div>
@@ -284,6 +285,10 @@
                 <button type="button" class="btn btn-xs btn-outline" data-pfilter="noanswer">Thiếu đáp án</button>
                 <button type="button" class="btn btn-xs btn-outline" data-pfilter="warn">Tất cả cảnh báo</button>
               </div>
+              <input type="file" id="latexMapFileInput" accept=".json,.docx" hidden />
+              <button type="button" class="btn btn-sm btn-outline hidden" id="btnAutoFillLatexMap" title="Nạp file .docx chuẩn hóa LaTeX hoặc file .json map công thức để tự động điền LaTeX vào các slot .wmf/.emf khớp vị trí">📐 Tự điền LaTeX (.docx/.json)</button>
+              <button type="button" class="btn btn-sm btn-secondary hidden" id="btnAiBatchFillLatex" title="Dùng Gemini AI điền LaTeX theo lô CHỈ cho các slot [wmf-k] còn thiếu (gắn nhãn ai_assisted để GV rà soát; tuyệt đối không bịa đáp án)">🤖 Điền LaTeX còn thiếu bằng AI</button>
+              <button type="button" class="btn btn-sm btn-warning hidden" id="btnApproveAllAiSlots" title="Xác nhận đã rà soát toàn bộ slot LaTeX do AI gợi ý">✅ Duyệt slot AI</button>
               <button type="button" class="btn btn-sm btn-secondary" id="btnQuickAnswerImport" title="Dán nhanh đáp án Phần I, II, III bằng Text hoặc JSON">⚡ Nhập nhanh đáp án (JSON/Text)</button>
               <button type="button" class="btn btn-sm btn-success" id="btnExportExamJsonLocal" title="Lưu đề thi đã tách chuẩn CV 7991 ra file JSON cục bộ">💾 Tải JSON đề thi</button>
               <button type="button" class="btn btn-sm btn-outline" id="btnOpenAnswerEditorFromInline">✏️ Sửa đáp án &amp; Điểm</button>
@@ -293,11 +298,12 @@
           <div class="card-body" id="inlinePreviewWrapper">
             <div class="preview-metrics-bar">
               <div class="p-metric"><span>Tổng số câu hỏi</span><strong id="pvTotalQ">0</strong><small id="pvBreakdownQ">0 TN • 0 Đ/S • 0 TLN • 0 TL</small></div>
-              <div class="p-metric p-metric-green"><span>Ảnh trích xuất thành công</span><strong id="pvExtractedImg">0</strong><small id="pvImgOptInfo">PNG/JPG/SVG nhúng Base64</small></div>
-              <div class="p-metric p-metric-amber" id="pvMissingMetricBox"><span>Cảnh báo (warnings / WMF-EMF)</span><strong id="pvMissingImg">0</strong><small id="pvMissingSub">Không phát hiện lỗi</small></div>
+              <div class="p-metric p-metric-green"><span>Ảnh đồ thị thật (PNG/JPG/SVG)</span><strong id="pvExtractedImg">0</strong><small id="pvImgOptInfo">Tách riêng khỏi công thức LaTeX</small></div>
+              <div class="p-metric p-metric-amber" id="pvMissingMetricBox"><span>Ảnh đồ thị lỗi / thiếu</span><strong id="pvMissingImg">0</strong><small id="pvMissingSub">Không phát hiện lỗi</small></div>
               <div class="p-metric p-metric-blue"><span>Dung lượng lưu trữ (localStorage)</span><strong id="pvPayloadSize">0 KB</strong><small id="pvQuotaPercent">0% / 5 MB an toàn</small></div>
             </div>
 
+            <div id="autoNormalizeStatusBar" class="check-warnings ok hidden" style="margin-bottom:12px;"></div>
             <div id="inlineMediaAlerts" class="hidden"></div>
             <div id="inlineAnswerKeyBox" class="hidden"></div>
             <div id="inlinePreviewContent" class="inline-preview-scroll"></div>

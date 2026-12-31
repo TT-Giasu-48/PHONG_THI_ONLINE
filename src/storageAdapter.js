@@ -249,7 +249,15 @@
       map[code] = publicRoom;
       this._writeRoomsMap(map);
       this._broadcast(code, 'room_updated');
-      return mergeTeacherKeyIntoRoom(publicRoom, privateKey);
+      const merged = mergeTeacherKeyIntoRoom(publicRoom, privateKey);
+      merged._syncStatus = {
+        synced: true,
+        provider: 'local',
+        adaptedColumns: [],
+        usedLegacySchema: false,
+        syncedAt: Date.now()
+      };
+      return merged;
     }
 
     async getPublicRoom(roomCode) {
@@ -394,7 +402,9 @@
       await this.fallbackLocal.createRoom(room);
       // 2. Đẩy exam_public (KHÔNG có đáp án) lên bảng `rooms` qua Supabase v2
       const pubRoom = await this._requireV2().publishRoom(room, privateKey);
-      return mergeTeacherKeyIntoRoom(pubRoom, privateKey);
+      const merged = mergeTeacherKeyIntoRoom(pubRoom, privateKey);
+      if (pubRoom && pubRoom._syncStatus) merged._syncStatus = pubRoom._syncStatus;
+      return merged;
     }
 
     async getPublicRoom(roomCode) {

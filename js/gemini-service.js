@@ -102,17 +102,34 @@
     let lastError = null;
     let triedDiscovery = false;
 
+    const timeoutMs = (options && Number(options.timeoutMs)) || 25000;
+
     const callModel = async (modelName) => {
       const url = `${API_BASE}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const body = {
         contents: [{ role: 'user', parts }],
         generationConfig: Object.assign({ temperature: 0.3 }, (options && options.generationConfig) || {})
       };
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      let res;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: controller ? controller.signal : undefined
+        });
+      } catch (fetchErr) {
+        if (fetchErr && fetchErr.name === 'AbortError') {
+          const toErr = new Error(`[${modelName}] Quá thời gian chờ (${Math.round(timeoutMs / 1000)}s).`);
+          toErr.status = 408;
+          throw toErr;
+        }
+        throw fetchErr;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         const msg = (errJson.error && errJson.error.message) || `HTTP ${res.status}`;
@@ -350,6 +367,97 @@
     return Object.assign(normalized, { modelUsed: res.modelUsed });
   }
 
+  /**
+   * Điền LaTeX còn thiếu theo từng lô nhỏ (batch) có retry + timeout CHỈ cho các slot [wmf-k] trống
+   * sau khi đã chạy khôi phục XML và khớp chéo file.
+   * TUYỆT ĐỐI không tự bịa đáp án Đ/S hay TLN; nếu không đủ ngữ cảnh trả về chuỗi rỗng "".
+   */
+  async function fillMissingLatexSlotsBatch(slotContexts, options) {
+    const opts = Object.assign({
+      batchSize: 6,
+      maxRetries: 2,
+      timeoutMs: 22000,
+      onProgress: null
+    }, options || {});
+
+    const items = Array.isArray(slotContexts) ? slotContexts.filter((x) => x && x.slotId) : [];
+    const filledMap = {};
+    const skippedSlots = [];
+    let modelUsed = '';
+
+    if (items.length === 0) {
+      return { filledMap, filledCount: 0, skippedSlots, modelUsed };
+    }
+
+    const totalBatches = Math.ceil(items.length / opts.batchSize);
+
+    for (let b = 0; b < totalBatches; b++) {
+      const batch = items.slice(b * opts.batchSize, (b + 1) * opts.batchSize);
+      if (typeof opts.onProgress === 'function') {
+        opts.onProgress({ batchIndex: b + 1, totalBatches, doneSlots: Object.keys(filledMap).length, totalSlots: items.length });
+      }
+
+      const exampleJson = '{' + batch.map((it) => `"${it.slotId}": "$...$"`).join(', ') + '}';
+      const prompt = [
+        'Bạn là chuyên gia biên tập đề thi Vật lí THPT Việt Nam (chuẩn CV 7991).',
+        'Nhiệm vụ: CHỈ khôi phục công thức/ký hiệu Toán-Lý dạng LaTeX ($...$) cho các vị trí slot bị thiếu [wmf-k] dựa trên ngữ cảnh câu hỏi dưới đây.',
+        'QUY TẮC BẮT BUỘC:',
+        '1. CHỈ trả về công thức LaTeX cho các slot [wmf-k]. TUYỆT ĐỐI KHÔNG tự bịa đáp án đúng (A/B/C/D, Đ/S hay đáp số trả lời ngắn).',
+        '2. Nếu một slot thiếu ngữ cảnh không thể xác định chắc chắn (VD: số liệu riêng không có trong câu), hãy trả về chuỗi rỗng "" cho slot đó, KHÔNG đoán bừa.',
+        '3. Mỗi công thức hợp lệ phải bọc bằng $...$ chuẩn MathJax v3 (VD: "$27^\\circ\\text{C}$", "$\\frac{1}{2}$", "$pV = nRT$").',
+        `4. CHỈ trả về 1 đối tượng JSON hợp lệ (không bọc markdown \`\`\`json) đúng dạng: ${exampleJson}`,
+        '',
+        'DANH SÁCH SLOT CẦN ĐIỀN:',
+        batch.map((it, idx) =>
+          `${idx + 1}. slotId="${it.slotId}" | Câu: ${it.questionLabel} | Vị trí: ${it.location}\n   Ngữ cảnh: ${it.contextText}`
+        ).join('\n')
+      ].join('\n');
+
+      let batchDone = false;
+      let lastErr = null;
+      for (let attempt = 0; attempt <= opts.maxRetries && !batchDone; attempt++) {
+        try {
+          const res = await generateContent([{ text: prompt }], {
+            timeoutMs: opts.timeoutMs,
+            generationConfig: { temperature: 0.1 }
+          });
+          modelUsed = res.modelUsed || modelUsed;
+          const parsed = parseOcrJsonResponse(res.text, batch);
+          batch.forEach((it) => {
+            const val = String((parsed.slotMap && parsed.slotMap[it.slotId]) || '').trim();
+            if (val && val !== '""' && val !== "''" && !/^(?:unknown|n\/a|\?)$/i.test(val)) {
+              filledMap[it.slotId] = val;
+            } else {
+              skippedSlots.push(it.slotId);
+            }
+          });
+          batchDone = true;
+        } catch (err) {
+          lastErr = err;
+          // Dừng ngay nếu lỗi key không hợp lệ
+          if (/API Key không hợp lệ|Chưa nhập Gemini API Key/i.test(err.message)) {
+            throw err;
+          }
+          if (attempt < opts.maxRetries) {
+            await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+          }
+        }
+      }
+
+      if (!batchDone && lastErr) {
+        batch.forEach((it) => skippedSlots.push(it.slotId));
+        console.warn(`Batch ${b + 1}/${totalBatches} AI LaTeX fill skipped:`, lastErr.message);
+      }
+    }
+
+    return {
+      filledMap,
+      filledCount: Object.keys(filledMap).length,
+      skippedSlots,
+      modelUsed
+    };
+  }
+
   global.PTO.Gemini = {
     loadConfig,
     saveConfig,
@@ -358,6 +466,7 @@
     suggestEssayGrade,
     summarizeScoreDistribution,
     parseOcrJsonResponse,
-    ocrQuestionFormulas
+    ocrQuestionFormulas,
+    fillMissingLatexSlotsBatch
   };
 })(window);
